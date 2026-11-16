@@ -13,7 +13,7 @@ default:
 # The desktop app in dev: vite with hot reload, then the Tauri window.
 # Needs the sidecar tree in resources/ttucs — see resources/ttucs/README.md.
 dev:
-    pnpm --dir apps/desktop tauri dev
+    pnpm --dir apps/desktop exec tauri dev
 
 # ---------------------------------------------------------------- setup
 
