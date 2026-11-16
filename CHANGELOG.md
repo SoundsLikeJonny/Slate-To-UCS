@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `apps/desktop/sidecar/`: the PyInstaller onedir spec and launcher for the bundled
+  `ttucs serve` sidecar, and a build recipe in `resources/ttucs/README.md`. The tree it
+  produces is what the desktop shell spawns as its engine; until now no path existed to
+  build it, so a dev build of the app could never reach a warm engine.
+- `justfile`: a `dev` recipe (`pnpm --dir apps/desktop tauri dev`), matching the `just dev`
+  entry AGENTS.md documents. Requires `@tauri-apps/cli`, now a devDependency of
+  `apps/desktop`, and the sidecar tree in `resources/ttucs`.
+- `.gitignore`: the built sidecar tree under `resources/ttucs/` (the README stays tracked,
+  as the mount point), and an exception so `apps/desktop/sidecar/*.spec` is tracked despite
+  the template's blanket `*.spec` rule.
+
 ### Changed
 - `docs/release/signing.md`: SignPath Foundation is ruled out. Its eligibility criteria
   expect an established project with a public following, which this one does not have yet,

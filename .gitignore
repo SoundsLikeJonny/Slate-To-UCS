@@ -32,6 +32,8 @@ MANIFEST
 #   before PyInstaller builds the exe, so as to inject date/other infos into it.
 *.manifest
 *.spec
+# The sidecar spec is source, not build output; the blanket rule above is a template.
+!apps/desktop/sidecar/*.spec
 
 # Installer logs
 pip-log.txt
@@ -256,6 +258,9 @@ venv/
 *.egg-info/
 apps/desktop/sidecar/build/
 apps/desktop/sidecar/dist/
+# The built onedir tree is a build output, not source; the README is the mount point.
+resources/ttucs/*
+!resources/ttucs/README.md
 
 # Models and weights: never committed, shipped as release assets
 models/*

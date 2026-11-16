@@ -8,6 +8,13 @@ set shell := ["bash", "-uc"]
 default:
     @just --list
 
+# ---------------------------------------------------------------- dev
+
+# The desktop app in dev: vite with hot reload, then the Tauri window.
+# Needs the sidecar tree in resources/ttucs — see resources/ttucs/README.md.
+dev:
+    pnpm --dir apps/desktop tauri dev
+
 # ---------------------------------------------------------------- setup
 
 setup:
