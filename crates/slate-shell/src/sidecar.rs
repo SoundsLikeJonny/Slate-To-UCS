@@ -87,6 +87,22 @@ impl Sidecar {
         options.warm_timeout = warm_timeout;
         Engine::spawn_with_options(&options)
     }
+
+    /// Pick the tree to run: the bundled one when it is installed, else the dev tree.
+    ///
+    /// `tauri dev` does not copy `bundle.resources` into the target directory, so a debug
+    /// build passes the tree from the source checkout as `dev`. The bundled path comes
+    /// back when neither is installed, so the error names the path a shipped app uses.
+    #[must_use]
+    pub fn resolve(bundled: impl Into<PathBuf>, dev: Option<PathBuf>) -> Self {
+        let bundled = Self::new(bundled);
+        if bundled.is_installed() {
+            return bundled;
+        }
+        dev.map(Self::new)
+            .filter(Self::is_installed)
+            .unwrap_or(bundled)
+    }
 }
 
 impl Default for Sidecar {
@@ -114,6 +130,11 @@ pub fn default_timeouts() -> (std::time::Duration, std::time::Duration) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Write a stub executable where a tree would keep one.
+    fn install(root: &Path) {
+        std::fs::write(Sidecar::new(root).binary(), b"stub").expect("write stub");
+    }
 
     #[test]
     fn the_binary_name_matches_the_platform() {
@@ -156,6 +177,48 @@ mod tests {
         std::fs::write(sidecar.binary(), b"stub").expect("write stub");
 
         assert!(sidecar.is_installed());
+    }
+
+    #[test]
+    fn a_bundled_tree_wins_over_the_dev_tree() {
+        let bundled = tempfile::tempdir().expect("temp dir");
+        let dev = tempfile::tempdir().expect("temp dir");
+        install(bundled.path());
+        install(dev.path());
+
+        let sidecar = Sidecar::resolve(bundled.path(), Some(dev.path().to_path_buf()));
+
+        assert_eq!(sidecar.root(), bundled.path());
+    }
+
+    #[test]
+    fn a_missing_bundled_tree_falls_back_to_the_dev_tree() {
+        let bundled = tempfile::tempdir().expect("temp dir");
+        let dev = tempfile::tempdir().expect("temp dir");
+        install(dev.path());
+
+        let sidecar = Sidecar::resolve(bundled.path(), Some(dev.path().to_path_buf()));
+
+        assert_eq!(sidecar.root(), dev.path());
+    }
+
+    #[test]
+    fn neither_tree_installed_keeps_the_bundled_path() {
+        let bundled = tempfile::tempdir().expect("temp dir");
+        let dev = tempfile::tempdir().expect("temp dir");
+
+        let sidecar = Sidecar::resolve(bundled.path(), Some(dev.path().to_path_buf()));
+
+        assert_eq!(sidecar.root(), bundled.path());
+    }
+
+    #[test]
+    fn no_dev_tree_keeps_the_bundled_path() {
+        let bundled = tempfile::tempdir().expect("temp dir");
+
+        let sidecar = Sidecar::resolve(bundled.path(), None);
+
+        assert_eq!(sidecar.root(), bundled.path());
     }
 
     #[test]

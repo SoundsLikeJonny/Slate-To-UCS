@@ -20,15 +20,8 @@ hiddenimports = ["ttucs.cli", "ttucs.serve"]
 
 a = Analysis(
     ["sidecar_main.py"],
-    pathex=[],
-    binaries=[],
     datas=datas,
     hiddenimports=hiddenimports,
-    hookspath=[],
-    hooksconfig={},
-    runtime_hooks=[],
-    excludes=[],
-    noarchive=False,
 )
 
 pyz = PYZ(a.pure, a.zipped_data)
@@ -39,9 +32,6 @@ exe = EXE(
     [],
     exclude_binaries=True,
     name="ttucs",
-    debug=False,
-    strip=False,
-    upx=False,
     console=True,
 )
 
@@ -49,8 +39,5 @@ coll = COLLECT(
     exe,
     a.binaries,
     a.datas,
-    strip=False,
-    upx=False,
-    upx_exclude=[],
     name="ttucs",
 )

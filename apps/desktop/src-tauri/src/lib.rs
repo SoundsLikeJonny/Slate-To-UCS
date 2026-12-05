@@ -8,7 +8,8 @@
 #![deny(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
-use std::sync::Mutex;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use slate_engine::{Engine, EngineError, Health, Prediction};
 use slate_shell::{InstanceGuard, Sidecar};
@@ -39,9 +40,16 @@ impl From<EngineError> for CommandError {
     }
 }
 
+/// The `/predict` envelope the front end validates.
+#[derive(Debug, serde::Serialize)]
+struct PredictReply {
+    schema_version: u32,
+    predictions: Vec<Prediction>,
+}
+
 /// `GET /health` through the shell's client.
 #[tauri::command]
-fn health(shell: State<'_, Shell>) -> Result<Health, CommandError> {
+fn health(shell: State<'_, Arc<Shell>>) -> Result<Health, CommandError> {
     let guard = shell
         .engine
         .lock()
@@ -59,10 +67,10 @@ fn health(shell: State<'_, Shell>) -> Result<Health, CommandError> {
 /// `POST /predict` through the shell's client.
 #[tauri::command]
 fn predict(
-    shell: State<'_, Shell>,
+    shell: State<'_, Arc<Shell>>,
     texts: Vec<String>,
     top_k: Option<u32>,
-) -> Result<Vec<Prediction>, CommandError> {
+) -> Result<PredictReply, CommandError> {
     let guard = shell
         .engine
         .lock()
@@ -74,14 +82,20 @@ fn predict(
         kind: "not_ready",
         message: "the engine is still starting".to_string(),
     })?;
-    engine.predict(&texts, top_k).map_err(Into::into)
+    engine
+        .predict(&texts, top_k)
+        .map(|predictions| PredictReply {
+            schema_version: slate_engine::SCHEMA_VERSION,
+            predictions,
+        })
+        .map_err(Into::into)
 }
 
 /// Start the sidecar and store the handle.
 ///
 /// Called from `setup` rather than from the front end so a slow first run cannot be
 /// interrupted by a page reload.
-fn start_engine(shell: &Shell, sidecar: &Sidecar, endpoint: std::path::PathBuf) {
+fn start_engine(shell: &Shell, sidecar: &Sidecar, endpoint: PathBuf) {
     match sidecar.spawn(endpoint) {
         Ok(engine) => {
             if let Ok(mut guard) = shell.engine.lock() {
@@ -92,6 +106,21 @@ fn start_engine(shell: &Shell, sidecar: &Sidecar, endpoint: std::path::PathBuf) 
             eprintln!("slate: the engine did not start: {error}");
         }
     }
+}
+
+/// The sidecar tree in the source checkout, for `tauri dev`.
+///
+/// `tauri dev` does not copy `bundle.resources` into `target/debug`, so without this a
+/// debug build opens with the engine permanently unavailable.
+#[cfg(debug_assertions)]
+fn dev_sidecar_root() -> Option<PathBuf> {
+    Some(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../resources/ttucs"))
+}
+
+/// A release build ships the tree as a resource, so there is no source tree to fall back to.
+#[cfg(not(debug_assertions))]
+fn dev_sidecar_root() -> Option<PathBuf> {
+    None
 }
 
 /// Build and run the window.
@@ -106,7 +135,7 @@ pub fn run() {
                 .path()
                 .app_config_dir()
                 .map(|dir| dir.join("instance.lock"))
-                .unwrap_or_else(|_| std::path::PathBuf::from("instance.lock"));
+                .unwrap_or_else(|_| PathBuf::from("instance.lock"));
             match InstanceGuard::acquire(&lock) {
                 Ok(Some(guard)) => {
                     app.manage(guard);
@@ -118,15 +147,17 @@ pub fn run() {
                 Err(error) => eprintln!("slate: the instance lock failed: {error}"),
             }
 
-            let shell = Shell::default();
-            let resource = app
+            let shell = Arc::new(Shell::default());
+            app.manage(Arc::clone(&shell));
+
+            let bundled = app
                 .path()
                 .resource_dir()
-                .map(|dir| dir.join("resources").join("ttucs"))
+                .map(|dir| dir.join(slate_shell::default_root()))
                 .unwrap_or_else(|_| slate_shell::default_root());
             let endpoint = slate_engine::default_endpoint_path();
-            start_engine(&shell, &Sidecar::new(resource), endpoint);
-            app.manage(shell);
+            let sidecar = Sidecar::resolve(bundled, dev_sidecar_root());
+            std::thread::spawn(move || start_engine(&shell, &sidecar, endpoint));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![health, predict])

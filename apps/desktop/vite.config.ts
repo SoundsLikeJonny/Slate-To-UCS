@@ -9,6 +9,12 @@ export default defineConfig({
   server: {
     port: 5173,
     strictPort: true,
+    watch: {
+      // `tauri dev` writes the shell's build output under `src-tauri/target` while this
+      // server is watching the same tree. On Windows the linker still holds the freshly
+      // written exe, so the watcher throws EBUSY and takes the dev server down with it.
+      ignored: ["**/src-tauri/**"],
+    },
   },
   build: {
     outDir: "dist",

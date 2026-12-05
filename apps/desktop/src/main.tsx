@@ -11,6 +11,7 @@ import { App } from "./App.tsx";
 import "./app/theme.css";
 import { EngineClient } from "./lib/engine.ts";
 import type { Endpoint } from "./lib/engine.ts";
+import { IPC_ENDPOINT, ipcFetch, isTauri } from "./lib/ipc.ts";
 
 /** Read the endpoint the shell passed in, or `undefined` when it passed none. */
 export function endpointFromSearch(search: string): Endpoint | undefined {
@@ -27,7 +28,11 @@ if (container === null) {
 }
 
 const endpoint = endpointFromSearch(globalThis.location?.search ?? "");
-const client = endpoint === undefined ? undefined : new EngineClient({ endpoint });
+const client = isTauri()
+  ? new EngineClient({ endpoint: IPC_ENDPOINT, fetch: ipcFetch })
+  : endpoint === undefined
+    ? undefined
+    : new EngineClient({ endpoint });
 
 createRoot(container).render(
   <StrictMode>

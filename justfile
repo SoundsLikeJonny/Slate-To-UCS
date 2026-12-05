@@ -4,6 +4,10 @@
 # Run `just` with no arguments to list the recipes.
 
 set shell := ["bash", "-uc"]
+# Windows terminals do not all have Git Bash on PATH, and `just` refuses to run a recipe
+# when the shell it was told to use is missing. PowerShell is present on every Windows
+# host, so the recipes run there instead of failing before the first command.
+set windows-shell := ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command"]
 
 default:
     @just --list

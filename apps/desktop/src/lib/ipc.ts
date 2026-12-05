@@ -1,0 +1,125 @@
+/**
+ * The `fetch` the window uses inside Tauri.
+ *
+ * The engine answers on loopback with no CORS headers, so a `fetch` from the webview's own
+ * origin is blocked by the browser before the request leaves. The shell already holds the
+ * client and the token, so every call goes over IPC instead, and this shim presents the
+ * same {@link FetchLike} shape {@link EngineClient} already accepts.
+ */
+import type { Endpoint, FetchLike } from "./engine.ts";
+
+/**
+ * The endpoint the client is constructed with inside Tauri.
+ *
+ * {@link ipcFetch} ignores both fields: the shell holds the real address and token, and
+ * neither crosses the IPC boundary. The client still needs an {@link Endpoint}, so this
+ * names the stand-in once instead of at every call site.
+ */
+export const IPC_ENDPOINT: Endpoint = { baseUrl: "ipc://engine", token: "" };
+
+/** The IPC bridge Tauri injects into the window. */
+interface TauriInternals {
+  invoke(command: string, args?: Record<string, unknown>): Promise<unknown>;
+}
+
+/** The bridge, or `undefined` when the page is not running inside Tauri. */
+function internals(): TauriInternals | undefined {
+  return (globalThis as { __TAURI_INTERNALS__?: TauriInternals }).__TAURI_INTERNALS__;
+}
+
+/** Whether this page is the Tauri window rather than a plain browser tab. */
+export function isTauri(): boolean {
+  return internals() !== undefined;
+}
+
+/** A JSON response the client can parse the same way it parses the engine's. */
+function json(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+/** The message a rejected `invoke` carries, which is the shell's `CommandError`. */
+function describe(error: unknown): string {
+  if (typeof error === "object" && error !== null && "message" in error) {
+    return String((error as { message: unknown }).message);
+  }
+  return String(error);
+}
+
+/** Whether the shell answered that the sidecar has not finished starting. */
+function isNotReady(error: unknown): boolean {
+  return (
+    typeof error === "object" &&
+    error !== null &&
+    "kind" in error &&
+    (error as { kind: unknown }).kind === "not_ready"
+  );
+}
+
+/** How long the first health probe waits for a cold sidecar. */
+const READY_TIMEOUT_MS = 30_000;
+
+/** How often the health probe asks again while the sidecar starts. */
+const READY_POLL_MS = 250;
+
+/** Wait one poll interval. */
+function sleep(milliseconds: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * `GET /health`, retried while the sidecar is still starting.
+ *
+ * The window paints before the engine is warm, so the first probe legitimately arrives
+ * early. Retrying here keeps the retry out of the UI, which would otherwise show a
+ * permanent "engine unavailable" for a startup that is merely slow.
+ */
+async function health(bridge: TauriInternals): Promise<Response> {
+  const deadline = Date.now() + READY_TIMEOUT_MS;
+  for (;;) {
+    try {
+      return json(await bridge.invoke("health"));
+    } catch (error) {
+      if (!isNotReady(error) || Date.now() >= deadline) {
+        throw new TypeError(describe(error));
+      }
+      await sleep(READY_POLL_MS);
+    }
+  }
+}
+
+/**
+ * Route one engine call over IPC.
+ *
+ * Only the two routes the shell exposes are answered; anything else is a 404 so a future
+ * caller fails loudly instead of silently reaching the wrong place.
+ */
+export const ipcFetch: FetchLike = async (input, init) => {
+  const bridge = internals();
+  if (bridge === undefined) {
+    throw new TypeError("the IPC bridge is not available");
+  }
+  const url = new URL(input, "http://ipc.invalid");
+  const method = (init?.method ?? "GET").toUpperCase();
+  if (method === "GET" && url.pathname === "/health") {
+    return health(bridge);
+  }
+  if (method === "POST" && url.pathname === "/predict") {
+    try {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        texts?: string[];
+        top_k?: number;
+      };
+      const reply = await bridge.invoke("predict", {
+        texts: body.texts ?? [],
+        topK: body.top_k,
+      });
+      return json(reply);
+    } catch (error) {
+      throw new TypeError(describe(error));
+    }
+  }
+  return json({ message: `no IPC route for ${method} ${url.pathname}` }, 404);
+};
