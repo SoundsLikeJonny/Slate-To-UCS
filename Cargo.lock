@@ -629,6 +629,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "slate-shell"
+version = "0.1.0"
+dependencies = [
+ "slate-engine",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "slate-tagger"
 version = "0.1.0"
 dependencies = [

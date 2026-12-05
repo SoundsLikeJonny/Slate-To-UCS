@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `apps/desktop/sidecar/`: the PyInstaller onedir spec and launcher for the bundled
+  `ttucs serve` sidecar, and a build recipe in `resources/ttucs/README.md`. The tree it
+  produces is what the desktop shell spawns as its engine; until now no path existed to
+  build it, so a dev build of the app could never reach a warm engine.
+- `justfile`: a `dev` recipe (`pnpm --dir apps/desktop exec tauri dev`), matching the `just dev`
+  entry AGENTS.md documents. Requires `@tauri-apps/cli`, now a devDependency of
+  `apps/desktop`, and the sidecar tree in `resources/ttucs`.
+- `.gitignore`: the built sidecar tree under `resources/ttucs/` (the README stays tracked,
+  as the mount point), and an exception so `apps/desktop/sidecar/*.spec` is tracked despite
+  the template's blanket `*.spec` rule.
+
 ### Changed
 - `docs/release/signing.md`: SignPath Foundation is ruled out. Its eligibility criteria
   expect an established project with a public following, which this one does not have yet,
@@ -232,5 +244,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   phase is removed; and the runtime compatibility gate is the integer `schema_version` rather than
   OpenAPI, which becomes the build-time and codegen contract. The `slate-core` crate is split into
   `slate-audio`, `slate-ucs`, `slate-tagger`, `slate-engine` and `slate-cli`.
+- `Cargo.toml`: `crates/slate-shell` is a workspace member, so `cargo test --workspace` and
+  `clippy` cover the launcher logic instead of only compiling it through the Tauri crate.
+
+### Fixed
+- `apps/desktop/vite.config.ts`: the dev server no longer watches `src-tauri/`. `tauri dev` writes
+  the shell's build output into that tree while vite is watching it, and on Windows the linker's
+  lock on the freshly written exe made the watcher throw `EBUSY` and take `just dev` down before
+  the window appeared.
+- `crates/slate-shell`: `Sidecar::resolve` uses the bundled tree when it is installed and the
+  source-checkout tree otherwise, so `just dev` reaches a warm engine. `tauri dev` does not copy
+  `bundle.resources` into `target/debug`, so the window previously opened with the engine
+  permanently unavailable.
+- `justfile`: `set windows-shell` runs the recipes under PowerShell on Windows, so `just` no longer
+  refuses every recipe with "could not find the shell `bash`" in a terminal without Git Bash on
+  PATH, such as the PyCharm terminal.
+- `apps/desktop/src/lib/ipc.ts`: the window reaches the engine over IPC instead of `fetch`. The
+  engine sends no CORS headers by design, so a webview `fetch` from the app origin was blocked
+  before it left and the status bar read "Engine unavailable — transport". The first health probe
+  now retries while the sidecar is still starting, so a cold start no longer sticks on
+  "the engine is still starting".
 
 [Unreleased]: https://github.com/SoundsLikeJonny/Slate-To-UCS/commits/main

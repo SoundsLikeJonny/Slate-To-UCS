@@ -21,6 +21,15 @@ installed" state instead of failing at spawn time.
 
 ## Building the tree
 
-Not written yet. It needs a pinned `ttucs` wheel, a pinned `ttucs-model-bow`, and a PyInstaller
-spec; the SHA-256 values in `fetch-model.ps1` must come from a real release rather than being
-invented. Tracked in `docs/MILESTONES.md` §6.
+A venv with `ttucs`, `ttucs-model-bow` and `pyinstaller` builds the tree from this repo:
+
+```
+cd apps/desktop/sidecar
+pyinstaller slate-sidecar.spec --distpath ../../resources --workpath build --noconfirm
+```
+
+Until `ttucs` publishes a wheel containing the `serve` subcommand, install `ttucs` from a
+checkout of its repository and `ttucs-model-bow==0.2.0` from PyPI. The output lands here as
+`ttucs/` (gitignored), which is the layout `slate-shell::Sidecar` and `tauri.conf.json` expect.
+The whisper fetch scripts (`fetch-whisper.ps1`, `fetch-model.ps1`) are separate and their pinned
+SHA-256 values must come from real releases rather than being invented; see `docs/MILESTONES.md` §6.
