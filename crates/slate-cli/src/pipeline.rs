@@ -617,13 +617,30 @@ mod tests {
     /// Write an executable POSIX shell script that stands in for whisper.
     ///
     /// The real binary is never installed for a test, and a script keeps the pipeline's
-    /// spawn, wait and cancel paths exercised without a model on disk.
+    /// spawn, wait and cancel paths exercised without a model on disk. The bytes are written
+    /// by a child `sh`, not by this process: a write descriptor held here would be inherited
+    /// by any fork another test thread makes, and `execve` then fails with `ETXTBSY` on the
+    /// script it is about to run.
     #[cfg(unix)]
     fn fake_whisper(directory: &Path, body: &str) -> PathBuf {
+        use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
+        use std::process::{Command, Stdio};
 
         let path = directory.join("fake-whisper.sh");
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write script");
+        let mut child = Command::new("sh")
+            .args(["-c", "cat > \"$1\"", "sh"])
+            .arg(&path)
+            .stdin(Stdio::piped())
+            .spawn()
+            .expect("spawn sh");
+        child
+            .stdin
+            .as_mut()
+            .expect("stdin")
+            .write_all(format!("#!/bin/sh\n{body}\n").as_bytes())
+            .expect("write script");
+        assert!(child.wait().expect("wait").success(), "sh could not write");
         let mut permissions = std::fs::metadata(&path).expect("stat").permissions();
         permissions.set_mode(0o755);
         std::fs::set_permissions(&path, permissions).expect("chmod");

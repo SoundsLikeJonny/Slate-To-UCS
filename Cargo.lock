@@ -643,11 +643,13 @@ name = "slate-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "csv",
  "serde",
  "serde_json",
  "slate-audio",
  "slate-engine",
  "slate-tagger",
+ "slate-ucs",
  "tempfile",
  "thiserror",
 ]

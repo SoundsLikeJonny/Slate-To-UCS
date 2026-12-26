@@ -2,5 +2,6 @@
 
 pub mod doctor;
 pub mod predict;
+pub mod scan;
 pub mod tag;
 pub mod transcribe;

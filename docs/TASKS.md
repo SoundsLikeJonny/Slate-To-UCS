@@ -74,7 +74,7 @@ recordist can point at a folder and get UCS-named files back safely.
 | T023 | **Rename apply, journal and undo UI** — apply atomically, write the journal, show results and partial failures, one-click undo, never overwrite, refuse subfolders unless opted in. | T022 | implementer | Temp-dir integration test applies then undoes to byte-identical names; UI test; `cargo test -p slate-tagger`; `pnpm --dir apps/desktop test`. | [ ] |
 | T024 | **Copy-to-destination mode** — copy renamed files to a chosen destination instead of in-place rename, preserve audio and metadata, handle collisions, journal copies and remove them on undo, check free space. | T023 | implementer | Tests copy and undo leave source untouched; `cargo test -p slate-tagger`. | [ ] |
 | T025 | **Collision policy and filename templates** — skip or suffix collision policy (never overwrite), template tokens for CatID, FX Name, CreatorID, SourceID and UserData, validation against UCS rules, reserved names, length and unicode normalization. | T022 | implementer | Tests for collisions, templates, reserved names and unicode; `cargo test -p slate-ucs -p slate-tagger`; `pnpm --dir apps/desktop test`. | [ ] |
-| T026 | **CLI `slate scan` end-to-end** — scan a folder recursively, decode, transcribe, predict and emit a plan, CSV or JSON with `--creator`, `--source`, `--limit`, `--resume` and documented exit codes. | T007, T008, T013 | implementer | CLI integration test with fake whisper and stub engine; fixture folder produces predictions; `cargo test -p slate-cli`. | [ ] |
+| T026 | **CLI `slate scan` end-to-end** — scan a folder recursively, decode, transcribe, predict and emit a plan, CSV or JSON with `--creator`, `--source`, `--limit`, `--resume` and documented exit codes. | T007, T008, T013 | implementer | CLI integration test with fake whisper and stub engine; fixture folder produces predictions; `cargo test -p slate-cli`. | [x] |
 | T027 | **CLI `slate rename` end-to-end** — dry-run default, `--apply`, `--undo`, `--copy-to`, `--recursive`, `--json`, consumes scan output, never overwrites, writes journal. | T025, T026 | implementer | CLI integration test dry-run, apply and undo on a temp folder; exit codes; `cargo test -p slate-cli`. | [ ] |
 | T028 | **Export wiring** — connect ExportPanel to a save dialog and write CSV and JSONL with slate fields, overrides and original guess; deterministic columns. | T019 | implementer | UI test asserts save invoked with CSV and JSONL; manual export opens in a spreadsheet; `pnpm --dir apps/desktop test`. | [ ] |
 | T029 | **Metadata write-back on apply** — optionally write bext, iXML and `.slate.json` sidecar during apply, atomically, preserving audio, timecode and unknown chunks; dry-run metadata diff. | T010, T023 | implementer | Tests prove audio payload hash unchanged, bext/iXML fields correct, sidecar provenance present and failure leaves original intact; `cargo test -p slate-tagger`. | [ ] |
@@ -194,6 +194,44 @@ has run and the PR is open. Format:
 - T012 — done — `cargo xtask docs-check` exit 0, `cargo test -p xtask` 163 passed, `cargo xtask coverage` xtask 88.18% lines — commit `023dd24` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T013 — done — `cargo test -p slate-cli -p slate-audio` 221 + 14 + 4 + 7 + 95 + 1 passed, `slate transcribe --batch /tmp/t013/takes --json` printed one object per file and exited 0, `cargo llvm-cov -p slate-cli -p slate-audio` slate-audio 97.85% and slate-cli 91.36% lines — commit `7ebbc78` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T014 — done — `cargo test -p slate-audio` 271 + 14 + 4 + 5 + 7 + 1 passed, `cargo llvm-cov -p slate-audio` 98.04% lines — commit `638eb90` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
+- T015 — blocked — needs `node` and `pnpm` for `pnpm --dir apps/desktop test`, and dbus development headers for `cargo check --manifest-path apps/desktop/src-tauri/Cargo.toml`; `libdbus-sys` panics in its build script and `sudo` needs a password here — install Node 22 and `libdbus-1-dev`, or run T015 on the owner's Windows host
+- T016 — blocked — depends on T015
+- T017 — blocked — depends on T015 and T016
+- T018 — blocked — depends on T017
+- T019 — blocked — depends on T016 and T018
+- T020 — blocked — depends on T019
+- T021 — blocked — depends on T017
+- T022 — blocked — depends on T019 and T021
+- T023 — blocked — depends on T022
+- T024 — blocked — depends on T023
+- T025 — blocked — depends on T022
+- T028 — blocked — depends on T019
+- T029 — blocked — depends on T023
+- T031 — blocked — depends on T030
+- T034 — blocked — depends on T017
+- T035 — blocked — depends on T020 and T034
+- T036 — blocked — depends on T023, T028, T030, T033 and T035
+- T038 — blocked — depends on T019
+- T040 — blocked — depends on T025
+- T041 — blocked — depends on T021
+- T042 — blocked — depends on T029
+- T043 — blocked — depends on T028
+- T047 — blocked — depends on T017
+- T048 — blocked — depends on T021
+- T049 — blocked — depends on T021
+- T050 — blocked — depends on T016
+- T051 — blocked — depends on T050
+- T052 — blocked — depends on T021
+- T053 — blocked — depends on T050
+- T054 — blocked — depends on T017, T049 and T052
+- T055 — blocked — depends on T035
+- T056 — blocked — depends on T035 and T055
+- T057 — blocked — depends on T033
+- T060 — blocked — depends on T014 and T020
+- T061 — blocked — depends on T039
+- T062 — blocked — depends on T050
+- T063 — blocked — depends on T028 and T043
+- T064 — blocked — depends on T042, T044, T051, T052, T056 and T063
 
 
 ## Owner decisions and external work
