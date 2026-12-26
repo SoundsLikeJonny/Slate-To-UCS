@@ -6,6 +6,7 @@
 //! `data` chunks and lists the takes in iXML. The chunk walker is shared, so a file that mixes
 //! them (an RF64 BWF, which is what a 96 kHz 24-bit multitrack recorder produces) decodes too.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::buffer::AudioBuffer;
@@ -28,6 +29,19 @@ const CUE_ENTRY_LEN: usize = 24;
 const SMPL_HEADER_LEN: usize = 36;
 /// Bytes per `smpl` loop entry.
 const SAMPLE_LOOP_LEN: usize = 24;
+
+/// The largest file the decode path reads into memory, 1 GiB.
+///
+/// A decode holds the whole file and then expands it to one `f32` per sample, so the peak
+/// is up to four times this for 8-bit PCM. A field recording past the limit is inspected
+/// with [`read_header`] instead of being loaded.
+pub const MAX_DECODE_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// The largest header chunk [`read_header`] reads into memory, 1 MiB.
+///
+/// `bext`, `iXML` and `fmt ` are kilobytes at most. A larger chunk before `data` is
+/// skipped by its declared size rather than loaded.
+pub const MAX_HEADER_CHUNK_BYTES: u64 = 1024 * 1024;
 
 /// The Broadcast Wave fields the review UI shows and the exporter copies.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -258,6 +272,80 @@ impl Chunk {
     }
 }
 
+/// One entry of the `ds64` per-chunk size table.
+///
+/// A chunk whose 32-bit size field is `u32::MAX` takes its real size from here, which is how
+/// an RF64 file carries a `data` chunk past 4 GB.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Ds64Entry {
+    /// The four-byte chunk identifier.
+    pub id: [u8; 4],
+    /// The chunk's 64-bit size in bytes.
+    pub size: u64,
+}
+
+/// The 64-bit sizes an RF64 file keeps in its `ds64` chunk.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Ds64Info {
+    /// The container size the 32-bit RIFF field cannot hold.
+    pub riff_size: u64,
+    /// The total size of every `data` chunk's payload.
+    pub data_size: u64,
+    /// The sample count across every `data` chunk.
+    pub sample_count: u64,
+    /// The sizes of the other chunks whose 32-bit field is `u32::MAX`, in file order.
+    pub table: Vec<Ds64Entry>,
+}
+
+impl Ds64Info {
+    /// Read the chunk body, ignoring any table entry the body is too short to hold.
+    fn parse(body: &[u8]) -> Result<Self, AudioError> {
+        if body.len() < 24 {
+            return Err(AudioError::Truncated {
+                chunk: "ds64",
+                claimed: 24,
+                available: body.len() as u64,
+            });
+        }
+        let declared = le_u32(body, 24) as usize;
+        let available = body.len().saturating_sub(28) / 12;
+        let table = (0..declared.min(available))
+            .map(|position| {
+                let at = 28 + position * 12;
+                Ds64Entry {
+                    id: [body[at], body[at + 1], body[at + 2], body[at + 3]],
+                    size: le_u64(body, at + 4),
+                }
+            })
+            .collect();
+        Ok(Self {
+            riff_size: le_u64(body, 0),
+            data_size: le_u64(body, 8),
+            sample_count: le_u64(body, 16),
+            table,
+        })
+    }
+}
+
+/// The container header of a WAV, BWF or RF64 file, read without its audio payload.
+///
+/// This is what makes a recording past the [`MAX_DECODE_BYTES`] limit inspectable: the chunk
+/// table, the `ds64` sizes and the `data` extent come from the first few kilobytes, so a
+/// 40 GB take costs the same to describe as a one-second one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WavHeader {
+    /// Every chunk before the first `data` chunk, in file order.
+    pub chunks: Vec<Chunk>,
+    /// The 64-bit sizes an RF64 file declares.
+    pub ds64: Option<Ds64Info>,
+    /// Byte offset of the first `data` payload within the file.
+    pub data_offset: u64,
+    /// Length of the first `data` payload in bytes.
+    pub data_len: u64,
+    /// The file's length in bytes.
+    pub file_len: u64,
+}
+
 /// One take inside a polywav or an iXML take list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TakeInfo {
@@ -334,12 +422,12 @@ pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
     let mut info: Vec<InfoEntry> = Vec::new();
     let mut cues: Vec<CuePoint> = Vec::new();
     let mut smpl: Option<SampleMetadata> = None;
-    let mut ds64: Option<Ds64> = None;
+    let mut ds64: Option<Ds64Info> = None;
 
     for chunk in &chunks {
         let body = chunk.payload(bytes);
         match &chunk.id {
-            b"ds64" => ds64 = Some(Ds64::parse(body)?),
+            b"ds64" => ds64 = Some(Ds64Info::parse(body)?),
             b"fmt " => format = Some(Format::parse(body)?),
             b"bext" => bwf = Some(parse_bext(body)),
             b"iXML" => {
@@ -411,12 +499,12 @@ pub fn chunk_list(bytes: &[u8]) -> Result<Vec<Chunk>, AudioError> {
     }
 
     let mut chunks = Vec::new();
-    let mut ds64: Option<Ds64> = None;
+    let mut ds64: Option<Ds64Info> = None;
     while reader.remaining() >= 8 {
         let id = reader.take_array::<4>("chunk")?;
         let declared = reader.u32("chunk")?;
         let len = if is_rf64 && declared == u32::MAX {
-            let size = ds64.ok_or(AudioError::Rf64WithoutDs64)?.data_size;
+            let size = ds64.as_ref().ok_or(AudioError::Rf64WithoutDs64)?.data_size;
             usize::try_from(size).unwrap_or(usize::MAX)
         } else {
             usize::try_from(declared).unwrap_or(usize::MAX)
@@ -424,7 +512,7 @@ pub fn chunk_list(bytes: &[u8]) -> Result<Vec<Chunk>, AudioError> {
         let offset = reader.position;
         let body = reader.chunk_body(chunk_name(&id), len)?;
         if &id == b"ds64" {
-            ds64 = Some(Ds64::parse(body)?);
+            ds64 = Some(Ds64Info::parse(body)?);
         }
         chunks.push(Chunk {
             id,
@@ -453,36 +541,182 @@ fn chunk_name(id: &[u8; 4]) -> &'static str {
 
 /// Decode a WAV, BWF or RF64 file from disk.
 ///
+/// The file is read into memory, so one larger than [`MAX_DECODE_BYTES`] is refused rather
+/// than exhausting memory. [`read_header`] describes a take that large without loading it.
+///
 /// # Errors
 ///
-/// Returns [`AudioError::Io`] when the file cannot be read, and everything [`parse`] returns.
+/// Returns [`AudioError::Io`] when the file cannot be read,
+/// [`AudioError::FileTooLarge`] when it is past the decode limit, and everything [`parse`]
+/// returns.
 pub fn decode_file(path: &Path) -> Result<WavFile, AudioError> {
-    let bytes = std::fs::read(path).map_err(|source| AudioError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let bytes = read_bounded(path)?;
     parse(&bytes)
 }
 
-/// The 64-bit sizes an RF64 file keeps in its `ds64` chunk.
-#[derive(Debug, Clone, Copy)]
-struct Ds64 {
-    data_size: u64,
+/// Read the container header of a WAV, BWF or RF64 file without its audio payload.
+///
+/// The walk stops at the first `data` chunk, so the cost is the size of the metadata chunks
+/// rather than the size of the take. A chunk before `data` larger than
+/// [`MAX_HEADER_CHUNK_BYTES`] is refused rather than loaded.
+///
+/// # Errors
+///
+/// Returns [`AudioError::Io`] when the file cannot be opened or read,
+/// [`AudioError::NotRiff`] or [`AudioError::NotWave`] for a foreign container,
+/// [`AudioError::Truncated`] when the header ends inside a chunk,
+/// [`AudioError::Rf64WithoutDs64`] when an RF64 file needs a 64-bit size it never declared,
+/// [`AudioError::OversizedChunk`] for a metadata chunk past the header limit, and
+/// [`AudioError::MissingChunk`] when the file has no `data` chunk.
+pub fn read_header(path: impl AsRef<Path>) -> Result<WavHeader, AudioError> {
+    let path = path.as_ref();
+    let mut file = std::fs::File::open(path).map_err(|source| AudioError::Io {
+        path: path.display().to_string(),
+        source,
+    })?;
+    let file_len = file
+        .metadata()
+        .map_err(|source| AudioError::Io {
+            path: path.display().to_string(),
+            source,
+        })?
+        .len();
+    read_header_from(&mut file, file_len, path)
 }
 
-impl Ds64 {
-    fn parse(body: &[u8]) -> Result<Self, AudioError> {
-        if body.len() < 24 {
-            return Err(AudioError::Truncated {
-                chunk: "ds64",
-                claimed: 24,
-                available: body.len() as u64,
+/// Walk the chunks before the first `data` chunk of an open container.
+fn read_header_from<R: Read + Seek>(
+    reader: &mut R,
+    file_len: u64,
+    path: &Path,
+) -> Result<WavHeader, AudioError> {
+    let mut magic = [0_u8; 4];
+    read_field(reader, &mut magic, "RIFF", file_len, path)?;
+    let is_rf64 = match &magic {
+        b"RIFF" => false,
+        b"RF64" => true,
+        other => return Err(AudioError::NotRiff(*other)),
+    };
+    let mut riff_size = [0_u8; 4];
+    read_field(
+        reader,
+        &mut riff_size,
+        "RIFF",
+        file_len.saturating_sub(4),
+        path,
+    )?;
+    let mut form = [0_u8; 4];
+    read_field(reader, &mut form, "WAVE", file_len.saturating_sub(8), path)?;
+    if &form != b"WAVE" {
+        return Err(AudioError::NotWave(form));
+    }
+
+    let mut position = 12_u64;
+    let mut chunks = Vec::new();
+    let mut ds64: Option<Ds64Info> = None;
+    while file_len.saturating_sub(position) >= 8 {
+        let mut header = [0_u8; 8];
+        read_field(
+            reader,
+            &mut header,
+            "chunk",
+            file_len.saturating_sub(position),
+            path,
+        )?;
+        let id = [header[0], header[1], header[2], header[3]];
+        let declared = u32::from_le_bytes([header[4], header[5], header[6], header[7]]);
+        let offset = position + 8;
+        let len = if is_rf64 && declared == u32::MAX {
+            ds64.as_ref().ok_or(AudioError::Rf64WithoutDs64)?.data_size
+        } else {
+            u64::from(declared)
+        };
+        if &id == b"data" {
+            return Ok(WavHeader {
+                chunks,
+                ds64,
+                data_offset: offset,
+                data_len: len,
+                file_len,
             });
         }
-        Ok(Self {
-            data_size: u64::from_le_bytes(body[8..16].try_into().unwrap_or([0; 8])),
-        })
+        let name = chunk_name(&id);
+        if len > MAX_HEADER_CHUNK_BYTES {
+            return Err(AudioError::OversizedChunk {
+                chunk: name,
+                size: len,
+                limit: MAX_HEADER_CHUNK_BYTES,
+            });
+        }
+        let mut body = vec![0_u8; len as usize];
+        read_field(
+            reader,
+            &mut body,
+            name,
+            file_len.saturating_sub(offset),
+            path,
+        )?;
+        if &id == b"ds64" {
+            ds64 = Some(Ds64Info::parse(&body)?);
+        }
+        chunks.push(Chunk {
+            id,
+            offset: usize::try_from(offset).unwrap_or(usize::MAX),
+            len: body.len(),
+        });
+        position = offset + len + len % 2;
+        reader
+            .seek(SeekFrom::Start(position))
+            .map_err(|source| AudioError::Io {
+                path: path.display().to_string(),
+                source,
+            })?;
     }
+    Err(AudioError::MissingChunk("data"))
+}
+
+/// Read a fixed-size field, reporting a short read as a truncated chunk.
+fn read_field<R: Read>(
+    reader: &mut R,
+    buf: &mut [u8],
+    chunk: &'static str,
+    available: u64,
+    path: &Path,
+) -> Result<(), AudioError> {
+    reader
+        .read_exact(buf)
+        .map_err(|source| match source.kind() {
+            std::io::ErrorKind::UnexpectedEof => AudioError::Truncated {
+                chunk,
+                claimed: buf.len() as u64,
+                available,
+            },
+            _ => AudioError::Io {
+                path: path.display().to_string(),
+                source,
+            },
+        })
+}
+
+/// Read a file into memory, refusing one larger than [`MAX_DECODE_BYTES`].
+pub(crate) fn read_bounded(path: &Path) -> Result<Vec<u8>, AudioError> {
+    let size = std::fs::metadata(path)
+        .map_err(|source| AudioError::Io {
+            path: path.display().to_string(),
+            source,
+        })?
+        .len();
+    if size > MAX_DECODE_BYTES {
+        return Err(AudioError::FileTooLarge {
+            path: path.display().to_string(),
+            size,
+            limit: MAX_DECODE_BYTES,
+        });
+    }
+    std::fs::read(path).map_err(|source| AudioError::Io {
+        path: path.display().to_string(),
+        source,
+    })
 }
 
 /// The `fmt ` chunk, reduced to what decoding needs.
@@ -1019,6 +1253,7 @@ pub fn write_pcm16(path: &Path, buffer: &AudioBuffer) -> Result<(), AudioError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::Write;
 
     /// Build a WAVE file with one `fmt ` and one `data` chunk.
     fn wav(tag: u16, channels: u16, rate: u32, bits: u16, data: &[u8]) -> Vec<u8> {
@@ -2159,5 +2394,306 @@ mod tests {
         assert_eq!(file.info[0].text, "Take");
         assert_eq!(file.cues.len(), 1);
         assert_eq!(file.smpl.expect("smpl").unity_note, 60);
+    }
+
+    /// A `ds64` body with the given sizes and per-chunk table.
+    fn ds64_body(
+        riff_size: u64,
+        data_size: u64,
+        sample_count: u64,
+        table: &[([u8; 4], u64)],
+    ) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&riff_size.to_le_bytes());
+        body.extend_from_slice(&data_size.to_le_bytes());
+        body.extend_from_slice(&sample_count.to_le_bytes());
+        body.extend_from_slice(&(table.len() as u32).to_le_bytes());
+        for (id, size) in table {
+            body.extend_from_slice(id);
+            body.extend_from_slice(&size.to_le_bytes());
+        }
+        body
+    }
+
+    /// A reader that counts the bytes it hands out, so a test can prove a payload was skipped.
+    struct CountingReader<R> {
+        inner: R,
+        read: u64,
+    }
+
+    impl<R: Read> Read for CountingReader<R> {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let read = self.inner.read(buf)?;
+            self.read += read as u64;
+            Ok(read)
+        }
+    }
+
+    impl<R: Seek> Seek for CountingReader<R> {
+        fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
+            self.inner.seek(from)
+        }
+    }
+
+    #[test]
+    fn a_ds64_chunk_reports_its_four_sizes_and_table() {
+        let body = ds64_body(9_000, 8_000, 4_000, &[(*b"junk", 7_000)]);
+
+        let info = Ds64Info::parse(&body).expect("parsed");
+
+        assert_eq!(info.riff_size, 9_000);
+        assert_eq!(info.data_size, 8_000);
+        assert_eq!(info.sample_count, 4_000);
+        assert_eq!(
+            info.table,
+            vec![Ds64Entry {
+                id: *b"junk",
+                size: 7_000
+            }]
+        );
+    }
+
+    #[test]
+    fn a_short_ds64_chunk_is_rejected() {
+        let error = Ds64Info::parse(&[0_u8; 23]).expect_err("short");
+
+        assert!(matches!(
+            error,
+            AudioError::Truncated {
+                chunk: "ds64",
+                claimed: 24,
+                available: 23
+            }
+        ));
+    }
+
+    #[test]
+    fn a_ds64_table_entry_past_the_body_is_ignored() {
+        let mut body = ds64_body(0, 0, 0, &[(*b"junk", 1)]);
+        body[24..28].copy_from_slice(&3_u32.to_le_bytes());
+
+        let info = Ds64Info::parse(&body).expect("parsed");
+
+        assert_eq!(info.table.len(), 1);
+    }
+
+    #[test]
+    fn a_header_read_stops_at_the_data_chunk() {
+        let bytes = assemble(&[
+            (*b"fmt ", fmt_body(1, 8_000, 16)),
+            (*b"bext", bext("take 1", 0)),
+            (*b"data", vec![0, 0, 0, 0]),
+            (*b"junk", vec![1, 2]),
+        ]);
+        let mut reader = std::io::Cursor::new(bytes.clone());
+
+        let header = read_header_from(&mut reader, bytes.len() as u64, Path::new("take.wav"))
+            .expect("header");
+
+        let ids: Vec<[u8; 4]> = header.chunks.iter().map(|chunk| chunk.id).collect();
+        assert_eq!(ids, vec![*b"fmt ", *b"bext"]);
+        assert_eq!(header.data_len, 4);
+        assert_eq!(header.data_offset + 4 + 10, bytes.len() as u64);
+        assert_eq!(header.file_len, bytes.len() as u64);
+        assert!(header.ds64.is_none());
+    }
+
+    #[test]
+    fn a_header_read_needs_a_data_chunk() {
+        let bytes = assemble(&[(*b"fmt ", fmt_body(1, 8_000, 16))]);
+        let mut reader = std::io::Cursor::new(bytes.clone());
+
+        let error = read_header_from(&mut reader, bytes.len() as u64, Path::new("take.wav"))
+            .expect_err("no data");
+
+        assert!(matches!(error, AudioError::MissingChunk("data")));
+    }
+
+    #[test]
+    fn a_header_read_rejects_a_foreign_container() {
+        let mut reader = std::io::Cursor::new(b"OggS\0\0\0\0".to_vec());
+
+        let error = read_header_from(&mut reader, 8, Path::new("take.ogg")).expect_err("not riff");
+
+        assert!(matches!(error, AudioError::NotRiff(magic) if &magic == b"OggS"));
+    }
+
+    #[test]
+    fn a_header_read_rejects_a_non_wave_form() {
+        let mut bytes = Vec::from(*b"RIFF");
+        bytes.extend_from_slice(&4_u32.to_le_bytes());
+        bytes.extend_from_slice(b"AVI ");
+        let mut reader = std::io::Cursor::new(bytes.clone());
+
+        let error = read_header_from(&mut reader, bytes.len() as u64, Path::new("take.avi"))
+            .expect_err("not wave");
+
+        assert!(matches!(error, AudioError::NotWave(form) if &form == b"AVI "));
+    }
+
+    #[test]
+    fn a_header_read_rejects_an_oversized_header_chunk() {
+        let mut bytes = Vec::from(*b"RIFF");
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"iXML");
+        bytes.extend_from_slice(&(MAX_HEADER_CHUNK_BYTES as u32 + 1).to_le_bytes());
+        let mut reader = std::io::Cursor::new(bytes.clone());
+
+        let error = read_header_from(&mut reader, bytes.len() as u64, Path::new("take.wav"))
+            .expect_err("oversized");
+
+        assert!(matches!(
+            error,
+            AudioError::OversizedChunk {
+                chunk: "iXML",
+                size,
+                limit: MAX_HEADER_CHUNK_BYTES
+            } if size == MAX_HEADER_CHUNK_BYTES + 1
+        ));
+    }
+
+    #[test]
+    fn a_header_read_rejects_rf64_without_ds64() {
+        let mut bytes = Vec::from(*b"RF64");
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        let mut reader = std::io::Cursor::new(bytes.clone());
+
+        let error = read_header_from(&mut reader, bytes.len() as u64, Path::new("take.rf64"))
+            .expect_err("no ds64");
+
+        assert!(matches!(error, AudioError::Rf64WithoutDs64));
+    }
+
+    #[test]
+    fn a_header_read_reports_a_truncated_chunk_header() {
+        let mut bytes = Vec::from(*b"RIFF");
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"fm");
+        let mut reader = std::io::Cursor::new(bytes);
+
+        let error = read_header_from(&mut reader, 64, Path::new("take.wav")).expect_err("short");
+
+        assert!(matches!(
+            error,
+            AudioError::Truncated {
+                chunk: "chunk",
+                claimed: 8,
+                available: 52
+            }
+        ));
+    }
+
+    #[test]
+    fn a_header_read_from_disk_reports_the_data_chunk() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("take.wav");
+        let bytes = assemble(&[(*b"fmt ", fmt_body(1, 8_000, 16)), (*b"data", vec![0, 0])]);
+        std::fs::write(&path, &bytes).expect("written");
+
+        let header = read_header(&path).expect("header");
+
+        assert_eq!(header.data_len, 2);
+        assert_eq!(header.file_len, bytes.len() as u64);
+    }
+
+    #[test]
+    fn a_missing_file_is_an_io_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("absent.wav");
+
+        let error = read_header(&path).expect_err("missing");
+
+        assert!(matches!(error, AudioError::Io { .. }));
+    }
+
+    #[test]
+    fn a_four_gigabyte_rf64_header_parses_without_its_payload() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("take.rf64");
+        let data_len = 4 * 1024 * 1024 * 1024_u64;
+        let ds64 = ds64_body(data_len + 64, data_len, data_len / 3, &[]);
+        let fmt = fmt_body(1, 48_000, 24);
+
+        let mut header = Vec::from(*b"RF64");
+        header.extend_from_slice(&u32::MAX.to_le_bytes());
+        header.extend_from_slice(b"WAVE");
+        header.extend_from_slice(b"ds64");
+        header.extend_from_slice(&(ds64.len() as u32).to_le_bytes());
+        header.extend_from_slice(&ds64);
+        header.extend_from_slice(b"fmt ");
+        header.extend_from_slice(&(fmt.len() as u32).to_le_bytes());
+        header.extend_from_slice(&fmt);
+        header.extend_from_slice(b"data");
+        header.extend_from_slice(&u32::MAX.to_le_bytes());
+        let data_offset = header.len() as u64;
+
+        let mut file = std::fs::File::create(&path).expect("created");
+        file.write_all(&header).expect("header");
+        file.set_len(data_offset + data_len).expect("sparse length");
+        drop(file);
+
+        let described = read_header(&path).expect("header");
+
+        assert_eq!(described.file_len, data_offset + data_len);
+        assert_eq!(described.data_offset, data_offset);
+        assert_eq!(described.data_len, data_len);
+        let ds64 = described.ds64.expect("ds64");
+        assert_eq!(ds64.data_size, data_len);
+        assert_eq!(ds64.sample_count, data_len / 3);
+        assert_eq!(described.chunks.len(), 2);
+
+        let mut counting = CountingReader {
+            inner: std::fs::File::open(&path).expect("opened"),
+            read: 0,
+        };
+        let again = read_header_from(&mut counting, data_offset + data_len, &path).expect("header");
+
+        assert_eq!(again.data_len, data_len);
+        assert!(
+            counting.read < 4096,
+            "read {} bytes of a {} byte file",
+            counting.read,
+            again.file_len
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_decode_limit_is_refused() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("huge.wav");
+        let file = std::fs::File::create(&path).expect("created");
+        file.set_len(MAX_DECODE_BYTES + 1).expect("sparse length");
+        drop(file);
+
+        let error = decode_file(&path).expect_err("over the limit");
+
+        assert!(matches!(
+            error,
+            AudioError::FileTooLarge { size, limit, .. }
+                if size == MAX_DECODE_BYTES + 1 && limit == MAX_DECODE_BYTES
+        ));
+    }
+
+    #[test]
+    fn a_file_under_the_decode_limit_is_read() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("small.wav");
+        std::fs::write(&path, b"RIFF").expect("written");
+
+        assert_eq!(read_bounded(&path).expect("read"), b"RIFF");
+    }
+
+    #[test]
+    fn a_bounded_read_of_a_missing_file_is_an_io_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+
+        let error = read_bounded(&dir.path().join("absent.wav")).expect_err("missing");
+
+        assert!(matches!(error, AudioError::Io { .. }));
     }
 }

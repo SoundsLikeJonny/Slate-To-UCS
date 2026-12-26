@@ -57,6 +57,28 @@ pub enum AudioError {
     #[error("RF64 file has no ds64 chunk")]
     Rf64WithoutDs64,
 
+    /// A file is larger than the decode path will read into memory.
+    #[error("{path}: {size} bytes is over the {limit}-byte decode limit")]
+    FileTooLarge {
+        /// The path that was refused.
+        path: String,
+        /// The file's length in bytes.
+        size: u64,
+        /// The largest file the decode path accepts.
+        limit: u64,
+    },
+
+    /// A header chunk is larger than the header reader will read into memory.
+    #[error("{chunk} chunk is {size} bytes, over the {limit}-byte header limit")]
+    OversizedChunk {
+        /// The chunk identifier.
+        chunk: &'static str,
+        /// The size the chunk declared.
+        size: u64,
+        /// The largest header chunk the reader accepts.
+        limit: u64,
+    },
+
     /// The declared channel count is zero.
     #[error("channel count is zero")]
     NoChannels,
@@ -238,6 +260,34 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "3 data chunks cannot split 8 channels into whole takes"
+        );
+    }
+
+    #[test]
+    fn a_file_over_the_decode_limit_names_both_sizes() {
+        let error = AudioError::FileTooLarge {
+            path: "takes/big.wav".into(),
+            size: 5_000_000_000,
+            limit: 1_073_741_824,
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "takes/big.wav: 5000000000 bytes is over the 1073741824-byte decode limit"
+        );
+    }
+
+    #[test]
+    fn an_oversized_header_chunk_names_the_chunk_and_both_sizes() {
+        let error = AudioError::OversizedChunk {
+            chunk: "iXML",
+            size: 2_097_152,
+            limit: 1_048_576,
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "iXML chunk is 2097152 bytes, over the 1048576-byte header limit"
         );
     }
 

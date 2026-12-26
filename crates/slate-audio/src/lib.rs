@@ -40,8 +40,9 @@ pub use scan::{
     AUDIO_EXTENSIONS, DEFAULT_MAX_DEPTH,
 };
 pub use wav::{
-    chunk_list, decode_file, encode_pcm16, parse, write_pcm16, BwfMetadata, Chunk, CuePoint,
-    InfoEntry, IxmlMetadata, SampleLoop, SampleMetadata, TakeInfo, WavFile,
+    chunk_list, decode_file, encode_pcm16, parse, read_header, write_pcm16, BwfMetadata, Chunk,
+    CuePoint, Ds64Entry, Ds64Info, InfoEntry, IxmlMetadata, SampleLoop, SampleMetadata, TakeInfo,
+    WavFile, WavHeader, MAX_DECODE_BYTES, MAX_HEADER_CHUNK_BYTES,
 };
 
 /// The rate Whisper models are trained on, and the only rate the transcriber accepts.

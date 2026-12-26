@@ -236,15 +236,17 @@ pub fn decode(bytes: &[u8], extension: Option<&str>) -> Result<DecodedFile, Audi
 
 /// Decode an audio file from disk, taking the extension from the path.
 ///
+/// The file is read into memory, so one larger than [`crate::MAX_DECODE_BYTES`] is refused
+/// rather than exhausting memory.
+///
 /// # Errors
 ///
-/// Returns [`AudioError::Io`] when the file cannot be read, and everything [`decode`] returns.
+/// Returns [`AudioError::Io`] when the file cannot be read,
+/// [`AudioError::FileTooLarge`] when it is past the decode limit, and everything [`decode`]
+/// returns.
 pub fn decode_path(path: impl AsRef<Path>) -> Result<DecodedFile, AudioError> {
     let path = path.as_ref();
-    let bytes = std::fs::read(path).map_err(|source| AudioError::Io {
-        path: path.display().to_string(),
-        source,
-    })?;
+    let bytes = crate::wav::read_bounded(path)?;
     let extension = path.extension().and_then(OsStr::to_str);
     decode(&bytes, extension)
 }
@@ -821,5 +823,23 @@ mod tests {
         assert_eq!(info.layout, ChannelLayout::Stereo);
         assert_eq!(info.bits_per_sample, Some(24));
         assert!((info.duration_seconds - 0.5).abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_path_over_the_decode_limit_is_refused() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("huge.wav");
+        let file = std::fs::File::create(&path).expect("created");
+        file.set_len(crate::MAX_DECODE_BYTES + 1)
+            .expect("sparse length");
+        drop(file);
+
+        let error = decode_path(&path).expect_err("over the limit");
+
+        assert!(matches!(
+            error,
+            AudioError::FileTooLarge { size, limit, .. }
+                if size == crate::MAX_DECODE_BYTES + 1 && limit == crate::MAX_DECODE_BYTES
+        ));
     }
 }
