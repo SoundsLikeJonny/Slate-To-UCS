@@ -160,7 +160,8 @@ mod tests {
                 .as_mut()
                 .expect("stdin")
                 .write_all(
-                    format!("#!/bin/sh\nsleep 2\nprintf done > '{}'\n", marker.display()).as_bytes(),
+                    format!("#!/bin/sh\nsleep 2\nprintf done > '{}'\n", marker.display())
+                        .as_bytes(),
                 )
                 .expect("write script");
             assert!(child.wait().expect("wait").success(), "sh could not write");
