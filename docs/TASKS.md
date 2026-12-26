@@ -56,7 +56,7 @@ recordist can point at a folder and get UCS-named files back safely.
 | ID | Task | Deps | Role | Acceptance / verification | Status |
 |---|---|---|---|---|---|
 | T007 | **Audio file discovery** — add `slate-audio::scan`: recursive walk, audio extension and magic-byte filter, deterministic order, hidden/system skip, symlink policy, unreadable-directory reporting, depth cap. | — | implementer | Unit tests for nested dirs, case-insensitive extensions, symlink loops, unicode names and long paths; `cargo test -p slate-audio` passes. | [x] |
-| T008 | **FLAC, MP3, OGG and AAC decode** — add `symphonia` behind the decode dispatch by magic bytes and extension; return source info; add actionable error variants; generate tiny fixtures under 2 MB. | — | implementer | Round-trip tests for each format; `cargo test -p slate-audio`; `cargo deny check` licences clean. | [ ] |
+| T008 | **FLAC, MP3, OGG and AAC decode** — add `symphonia` behind the decode dispatch by magic bytes and extension; return source info; add actionable error variants; generate tiny fixtures under 2 MB. | — | implementer | Round-trip tests for each format; `cargo test -p slate-audio`; `cargo deny check` licences clean. | [x] |
 | T009 | **Multichannel and polywav handling** — decode 4 and 8 channel WAV with an explicit downmix policy, detect polywav and multiple data chunks with per-take metadata, report channel layout. | — | implementer | Tests for multichannel downmix, polywav fixture and channel reporting; `cargo test -p slate-audio` passes. | [ ] |
 | T010 | **BWF, iXML and chunk preservation** — parse full `bext` (time reference, coding history), `iXML`, `LIST/INFO`, `cue ` and `smpl`; retain raw chunks; add a `slate-tagger` metadata writer that rewrites chunks atomically without touching audio bytes. | — | implementer | Round-trip test proves audio payload byte-identical, unknown chunks preserved and bext/iXML fields correct; `cargo test -p slate-audio -p slate-tagger`. | [ ] |
 | T011 | **RF64 large-file handling** — stream or header-parse RF64 `ds64` without loading the whole file; reject oversized files with a clear error instead of OOM; test a >4 GB header fixture. | — | implementer | Header-only >4 GB RF64 test parses without reading payload; decode path bounded; `cargo test -p slate-audio`. | [ ] |
@@ -187,6 +187,7 @@ has run and the PR is open. Format:
 - T005 — done — `cargo xtask changelog --check` exit 0, `cargo test -p xtask` 121 passed — commit `89fb0e0` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T006 — done — `cargo xtask fuzz` exit 0, `cargo xtask coverage` exit 0, `cargo test -p xtask` 133 passed — commit `c9cbaa2` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T007 — done — `cargo test -p slate-audio` 104 passed, `cargo llvm-cov -p slate-audio` 96.84% lines — commit `e32ae7f` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
+- T008 — done — `cargo test -p slate-audio` 133 + 14 + 4 + 1 passed, `cargo llvm-cov -p slate-audio` 96.93% lines, `cargo deny check licenses` ok, `cargo deny check` advisories fail on a yanked `serde_derive 1.0.229` already pinned at HEAD — commit `42a4d6a` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 
 ## Owner decisions and external work
 
