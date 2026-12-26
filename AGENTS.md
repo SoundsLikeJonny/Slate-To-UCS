@@ -92,6 +92,32 @@ No surface owns inference.
     something needed, `assert` in Lua for argument validation, and never `assert` in Python
     production code because `python -O` removes it. Every assertion message names the invariant and
     the values, and no assertion has a side effect.
+16. **Work is delegated to sub-agents, one per cmux pane, and reviewed every 200 lines.** The
+    calling agent never does the work itself. For each task it opens a new pane with
+    `cmux pane create`, then runs the agent in a new tab of that pane with
+    `cmux pane <selector> run --on-exit close -- abacusai`, so the sub-agent starts with a fresh
+    context and its tab closes when it exits. `--on-exit close` closes the tab, not the pane, so
+    the calling agent then runs `cmux pane <selector> close`. A sub-agent that finishes reports
+    back to the calling agent and stops; it does not pick up the next task. Every 200 lines of
+    changed code gets a review by `reviewer` before the work continues. The roster and the
+    two-skill cascade are in `.agents/agents/`.
+
+### 2.1 Task plan (binding)
+
+[`docs/TASKS.md`](docs/TASKS.md) is the work queue. Every change maps to a task ID there.
+
+- Work from the plan. Do not start a task until every task in its `Deps` is checked `[x]`, and do
+  not redo a task already checked `[x]` unless its evidence is wrong.
+- Use the task's assigned role. The orchestrator (`.agents/agents/orchestrator.md`) picks the next
+  unblocked task and delegates each role in its own cmux pane under rule 16. The calling agent
+  never does the implementation itself.
+- Check a box only after the acceptance command has run and the PR is open. Record the command,
+  result and PR in the progress log. Never check a box without evidence.
+- A task blocked on the owner, a real host or the separate `ttucs` repository is recorded as
+  `blocked` in the progress log; pick the next unblocked task instead of substituting a decision.
+- One task per branch and PR. Never merge, never push `main`, never force-push.
+- `cargo xtask plan-check` (task T001) validates the plan's structure. Ordering, evidence and
+  scope are enforced by review, not mechanically.
 
 ## 3. How it works (high level)
 
