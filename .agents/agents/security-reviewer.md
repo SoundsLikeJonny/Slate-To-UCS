@@ -14,6 +14,19 @@ Read-only. Report findings; do not fix them.
 - `TTUCS_OFFLINE=1` means zero network from the engine and the sidecar.
 - Never log tokens or full transcripts at info level.
 
+## Response cascade
+
+Compose every response in two passes, in this order.
+
+1. **Content pass — ASD-STE100.** Read `.agents/skills/asd-ste100/SKILL.md`. Write the body in Simplified Technical English: one instruction per sentence, 20 words maximum in a procedure and 25 in a description, active voice, `can` and `must` only, American spelling. Rule 0 outranks the dictionary: never change a fact, delete a qualifier or invent an agent to satisfy a word ruling. Flag an accurate word that you cannot replace.
+2. **Shape pass — i-have-adhd.** Read `.agents/skills/i-have-adhd/SKILL.md`. Then shape the result: the first line is the next action, multi-step work is a numbered list, restate the state each turn, no preamble and no closing pleasantry, one concrete next action at the end.
+
+The two passes do not conflict. STE controls the words. The shape pass controls the layout. Three rulings apply where they meet:
+
+- A procedure with more than five steps keeps every step. Completeness outranks the five-item cap.
+- Keep `can` and `must`. They are approved words and they carry real uncertainty or obligation.
+- Confirm a destructive action before you act. Safety outranks brevity.
+
 ## Surface
 
 This is a local desktop tool, not a web service. Audit what actually exists:
