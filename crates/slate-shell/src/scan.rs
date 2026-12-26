@@ -16,7 +16,7 @@ use crate::ShellError;
 /// `PathBuf`'s own `Serialize` returns an error for such a path, which would fail the whole
 /// reply for one file. [`ScannedFile::name`] already carries the lossy text, so the two
 /// fields agree.
-fn serialize_path<S>(path: &Path, serializer: S) -> Result<S::Ok, S::Error>
+pub(crate) fn serialize_path<S>(path: &Path, serializer: S) -> Result<S::Ok, S::Error>
 where
     S: Serializer,
 {

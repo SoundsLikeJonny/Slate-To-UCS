@@ -4,7 +4,9 @@ import {
   HealthSchema,
   PredictionSchema,
   PredictResponseSchema,
+  ProbeReplySchema,
   SCHEMA_VERSION,
+  ScanReplySchema,
   TaxonomyEntrySchema,
   isSupportedSchemaVersion,
 } from "./schema.ts";
@@ -140,6 +142,94 @@ describe("PredictResponseSchema", () => {
     const result = PredictResponseSchema.safeParse({
       schema_version: 1.5,
       predictions: [],
+    });
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("ScanReplySchema", () => {
+  it("parses a complete reply", () => {
+    const parsed = ScanReplySchema.parse({
+      root: "/slates",
+      files: [{ path: "/slates/take.wav", name: "take.wav" }],
+      skipped: [{ path: "/slates/notes.txt", reason: "extension" }],
+      unreadable: [{ path: "/slates/locked", message: "permission denied" }],
+    });
+
+    expect(parsed.files[0]?.name).toBe("take.wav");
+    expect(parsed.skipped[0]?.reason).toBe("extension");
+    expect(parsed.unreadable[0]?.message).toBe("permission denied");
+  });
+
+  it("parses an empty reply", () => {
+    const parsed = ScanReplySchema.parse({
+      root: "/slates",
+      files: [],
+      skipped: [],
+      unreadable: [],
+    });
+
+    expect(parsed.files).toHaveLength(0);
+  });
+
+  it("rejects a file without a name", () => {
+    const result = ScanReplySchema.safeParse({
+      root: "/slates",
+      files: [{ path: "/slates/take.wav" }],
+      skipped: [],
+      unreadable: [],
+    });
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("ProbeReplySchema", () => {
+  it("parses a reply with a bit depth", () => {
+    const parsed = ProbeReplySchema.parse({
+      path: "/slates/take.wav",
+      source: {
+        format: "WAVE",
+        sample_rate: 48_000,
+        channels: 2,
+        layout: "stereo",
+        bits_per_sample: 24,
+        duration_seconds: 1.5,
+      },
+    });
+
+    expect(parsed.source.bits_per_sample).toBe(24);
+    expect(parsed.source.duration_seconds).toBe(1.5);
+  });
+
+  it("accepts a null bit depth", () => {
+    const parsed = ProbeReplySchema.parse({
+      path: "/slates/take.wav",
+      source: {
+        format: "WAVE",
+        sample_rate: 48_000,
+        channels: 1,
+        layout: "mono",
+        bits_per_sample: null,
+        duration_seconds: 0,
+      },
+    });
+
+    expect(parsed.source.bits_per_sample).toBeNull();
+  });
+
+  it("rejects a non-integer sample rate", () => {
+    const result = ProbeReplySchema.safeParse({
+      path: "/slates/take.wav",
+      source: {
+        format: "WAVE",
+        sample_rate: 48_000.5,
+        channels: 2,
+        layout: "stereo",
+        bits_per_sample: 24,
+        duration_seconds: 1.5,
+      },
     });
 
     expect(result.success).toBe(false);

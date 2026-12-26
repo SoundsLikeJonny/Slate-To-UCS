@@ -105,6 +105,48 @@ export const ShutdownResponseSchema = z.object({
   ok: z.boolean(),
 });
 
+/** One audio file a folder scan found. */
+export const ScannedFileSchema = z.object({
+  path: z.string(),
+  name: z.string(),
+});
+
+/** A path the scan skipped, with a stable reason identifier. */
+export const SkippedPathSchema = z.object({
+  path: z.string(),
+  reason: z.string(),
+});
+
+/** A directory the scan could not list. */
+export const UnreadablePathSchema = z.object({
+  path: z.string(),
+  message: z.string(),
+});
+
+/** The `scan_folder` reply. */
+export const ScanReplySchema = z.object({
+  root: z.string(),
+  files: z.array(ScannedFileSchema),
+  skipped: z.array(SkippedPathSchema),
+  unreadable: z.array(UnreadablePathSchema),
+});
+
+/** The stream parameters a header probe reports. */
+export const ProbeSourceSchema = z.object({
+  format: z.string(),
+  sample_rate: z.number().int(),
+  channels: z.number().int(),
+  layout: z.string(),
+  bits_per_sample: z.number().int().nullable(),
+  duration_seconds: z.number(),
+});
+
+/** The `probe_file` reply. */
+export const ProbeReplySchema = z.object({
+  path: z.string(),
+  source: ProbeSourceSchema,
+});
+
 /** Model identity, shown in the About panel. */
 export const ModelInfoSchema = z.object({
   name: z.string(),
@@ -146,6 +188,18 @@ export type Health = z.infer<typeof HealthSchema>;
 export type TaxonomyEntry = z.infer<typeof TaxonomyEntrySchema>;
 /** Parsed slate fields. */
 export type SlateFields = z.infer<typeof SlateFieldsSchema>;
+/** One audio file a folder scan found. */
+export type ScannedFile = z.infer<typeof ScannedFileSchema>;
+/** A path the scan skipped. */
+export type SkippedPath = z.infer<typeof SkippedPathSchema>;
+/** A directory the scan could not list. */
+export type UnreadablePath = z.infer<typeof UnreadablePathSchema>;
+/** A parsed folder scan. */
+export type ScanReply = z.infer<typeof ScanReplySchema>;
+/** The stream parameters a header probe reports. */
+export type ProbeSource = z.infer<typeof ProbeSourceSchema>;
+/** A parsed header probe. */
+export type ProbeReply = z.infer<typeof ProbeReplySchema>;
 
 /**
  * Whether the server's contract version is one this client implements.

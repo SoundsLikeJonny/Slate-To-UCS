@@ -22,6 +22,7 @@ slate-shell = { path = "../../../crates/slate-shell" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 
 [lints.rust]
 unsafe_code = "forbid"

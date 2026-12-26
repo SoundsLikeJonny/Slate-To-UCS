@@ -1,7 +1,7 @@
 //! The Slate window: one instance, one sidecar, one IPC surface.
 //!
 //! Everything that can be tested without a display lives in `slate-shell` and
-//! `slate-engine`. This crate wires those to a window and exposes four commands to the
+//! `slate-engine`. This crate wires those to a window and exposes six commands to the
 //! front end. The engine token never crosses the IPC boundary: the front end asks for
 //! health and predictions, and Rust holds the client.
 
@@ -12,7 +12,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use slate_engine::{Engine, EngineError, Health, Prediction};
-use slate_shell::{InstanceGuard, Sidecar};
+use slate_shell::{InstanceGuard, ProbeReply, ScanReply, ShellError, Sidecar};
 use tauri::{Manager, State};
 
 /// The engine handle the window shares between commands.
@@ -33,6 +33,15 @@ struct CommandError {
 
 impl From<EngineError> for CommandError {
     fn from(error: EngineError) -> Self {
+        Self {
+            kind: error.kind(),
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<ShellError> for CommandError {
+    fn from(error: ShellError) -> Self {
         Self {
             kind: error.kind(),
             message: error.to_string(),
@@ -91,6 +100,23 @@ fn predict(
         .map_err(Into::into)
 }
 
+/// Walk a folder for audio files.
+///
+/// `recursive` is the walk's depth cap: `false` reports every subfolder as skipped so the
+/// queue can show what a non-recursive scan left out.
+#[tauri::command]
+fn scan_folder(root: String, recursive: bool) -> Result<ScanReply, CommandError> {
+    slate_shell::scan_folder(&root, recursive).map_err(Into::into)
+}
+
+/// Describe an audio file from its container header.
+///
+/// The audio payload is never read, so a large take costs the same as a small one.
+#[tauri::command]
+fn probe_file(path: String) -> Result<ProbeReply, CommandError> {
+    slate_shell::probe_file(&path).map_err(Into::into)
+}
+
 /// Start the sidecar and store the handle.
 ///
 /// Called from `setup` rather than from the front end so a slow first run cannot be
@@ -130,6 +156,7 @@ fn dev_sidecar_root() -> Option<PathBuf> {
 /// Panics when Tauri cannot create the window, which is unrecoverable for a GUI app.
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .setup(|app| {
             let lock = app
                 .path()
@@ -160,7 +187,12 @@ pub fn run() {
             std::thread::spawn(move || start_engine(&shell, &sidecar, endpoint));
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![health, predict])
+        .invoke_handler(tauri::generate_handler![
+            health,
+            predict,
+            scan_folder,
+            probe_file
+        ])
         .run(tauri::generate_context!())
         .expect("the Slate window failed to start");
 }

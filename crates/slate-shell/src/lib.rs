@@ -26,10 +26,12 @@
 
 mod error;
 mod instance;
+mod probe;
 mod scan;
 mod sidecar;
 
 pub use error::ShellError;
 pub use instance::InstanceGuard;
+pub use probe::{probe_file, ProbeReply, ProbeSource, PROBE_HEADER_BYTES};
 pub use scan::{scan_folder, ScanReply, ScannedFile, SkippedPath, UnreadablePath};
 pub use sidecar::{default_root, default_timeouts, Sidecar, OFFLINE_ENV};

@@ -55,6 +55,75 @@ describe("ipcFetch", () => {
     expect(response.status).toBe(404);
   });
 
+  it("routes POST /scan with the root and the recursive flag", async () => {
+    const invoke = vi.fn(async () => ({ root: "/slates", files: [], skipped: [], unreadable: [] }));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/scan", {
+      method: "POST",
+      body: JSON.stringify({ root: "/slates", recursive: false }),
+    });
+
+    expect(invoke).toHaveBeenCalledWith("scan_folder", { root: "/slates", recursive: false });
+    await expect(response.json()).resolves.toEqual({
+      root: "/slates",
+      files: [],
+      skipped: [],
+      unreadable: [],
+    });
+  });
+
+  it("scans recursively when the body omits the flag", async () => {
+    const invoke = vi.fn(async () => ({ root: "/slates", files: [], skipped: [], unreadable: [] }));
+    bridge(invoke);
+
+    await ipcFetch("http://ipc.invalid/scan", {
+      method: "POST",
+      body: JSON.stringify({ root: "/slates" }),
+    });
+
+    expect(invoke).toHaveBeenCalledWith("scan_folder", { root: "/slates", recursive: true });
+  });
+
+  it("routes POST /probe with the path", async () => {
+    const invoke = vi.fn(async () => ({ path: "/slates/take.wav", source: {} }));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/probe", {
+      method: "POST",
+      body: JSON.stringify({ path: "/slates/take.wav" }),
+    });
+
+    expect(invoke).toHaveBeenCalledWith("probe_file", { path: "/slates/take.wav" });
+    await expect(response.json()).resolves.toEqual({ path: "/slates/take.wav", source: {} });
+  });
+
+  it("turns a rejected scan into a transport failure", async () => {
+    bridge(async () => {
+      throw { kind: "audio", message: "not a directory: /slates" };
+    });
+
+    await expect(
+      ipcFetch("http://ipc.invalid/scan", {
+        method: "POST",
+        body: JSON.stringify({ root: "/slates" }),
+      }),
+    ).rejects.toThrow("not a directory: /slates");
+  });
+
+  it("turns a rejected probe into a transport failure", async () => {
+    bridge(async () => {
+      throw { kind: "probe_unsupported", message: "a FLAC header does not carry the rate" };
+    });
+
+    await expect(
+      ipcFetch("http://ipc.invalid/probe", {
+        method: "POST",
+        body: JSON.stringify({ path: "/slates/take.flac" }),
+      }),
+    ).rejects.toThrow("a FLAC header does not carry the rate");
+  });
+
   it("retries the health probe while the sidecar starts", async () => {
     let calls = 0;
     bridge(async () => {

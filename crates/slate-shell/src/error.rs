@@ -11,6 +11,13 @@ pub enum ShellError {
     /// The audio layer refused a file or a folder.
     #[error(transparent)]
     Audio(#[from] slate_audio::AudioError),
+
+    /// The container's header does not carry the stream parameters a probe reports.
+    #[error("a {format} header does not carry the sample rate and channel count")]
+    ProbeUnsupported {
+        /// The container the header named.
+        format: &'static str,
+    },
 }
 
 impl ShellError {
@@ -19,6 +26,7 @@ impl ShellError {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Audio(_) => "audio",
+            Self::ProbeUnsupported { .. } => "probe_unsupported",
         }
     }
 }
@@ -43,5 +51,16 @@ mod tests {
         });
 
         assert!(error.to_string().contains("/slates"), "got {error}");
+    }
+
+    #[test]
+    fn an_unsupported_probe_reports_its_own_kind() {
+        let error = ShellError::ProbeUnsupported { format: "FLAC" };
+
+        assert_eq!(error.kind(), "probe_unsupported");
+        assert_eq!(
+            error.to_string(),
+            "a FLAC header does not carry the sample rate and channel count"
+        );
     }
 }

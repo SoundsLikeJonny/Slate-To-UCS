@@ -93,7 +93,7 @@ async function health(bridge: TauriInternals): Promise<Response> {
 /**
  * Route one engine call over IPC.
  *
- * Only the two routes the shell exposes are answered; anything else is a 404 so a future
+ * Only the four routes the shell exposes are answered; anything else is a 404 so a future
  * caller fails loudly instead of silently reaching the wrong place.
  */
 export const ipcFetch: FetchLike = async (input, init) => {
@@ -116,6 +116,30 @@ export const ipcFetch: FetchLike = async (input, init) => {
         texts: body.texts ?? [],
         topK: body.top_k,
       });
+      return json(reply);
+    } catch (error) {
+      throw new TypeError(describe(error));
+    }
+  }
+  if (method === "POST" && url.pathname === "/scan") {
+    try {
+      const body = JSON.parse(String(init?.body ?? "{}")) as {
+        root?: string;
+        recursive?: boolean;
+      };
+      const reply = await bridge.invoke("scan_folder", {
+        root: body.root ?? "",
+        recursive: body.recursive ?? true,
+      });
+      return json(reply);
+    } catch (error) {
+      throw new TypeError(describe(error));
+    }
+  }
+  if (method === "POST" && url.pathname === "/probe") {
+    try {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { path?: string };
+      const reply = await bridge.invoke("probe_file", { path: body.path ?? "" });
       return json(reply);
     } catch (error) {
       throw new TypeError(describe(error));
