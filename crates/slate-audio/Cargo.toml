@@ -9,6 +9,10 @@ authors.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = []
+silero = []
+
 [dependencies]
 symphonia = { version = "0.6", default-features = false, features = [
     "aac",

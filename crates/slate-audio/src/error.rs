@@ -109,6 +109,26 @@ pub enum AudioError {
     #[error("cannot resample to {0} Hz")]
     BadTargetRate(u32),
 
+    /// A voice detector reported a zero frame length.
+    #[error("frame length is zero")]
+    BadFrameLength,
+
+    /// An energy threshold pair does not describe a range.
+    #[error("energy ceiling {ceiling_db} dBFS is not above the floor {floor_db} dBFS")]
+    BadThresholds {
+        /// The floor the caller asked for, in dBFS.
+        floor_db: f32,
+        /// The ceiling the caller asked for, in dBFS.
+        ceiling_db: f32,
+    },
+
+    /// The pinned Silero model could not be read.
+    #[error("cannot read the Silero model at {path}")]
+    ModelUnavailable {
+        /// The path that was read.
+        path: String,
+    },
+
     /// A downmix policy was asked to fold a channel count it does not describe.
     #[error(
         "cannot downmix {channels} channels with the {policy} policy, which covers {expected}"
@@ -288,6 +308,39 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "iXML chunk is 2097152 bytes, over the 1048576-byte header limit"
+        );
+    }
+
+    #[test]
+    fn a_zero_frame_length_says_so() {
+        assert_eq!(
+            AudioError::BadFrameLength.to_string(),
+            "frame length is zero"
+        );
+    }
+
+    #[test]
+    fn an_inverted_threshold_pair_names_both_bounds() {
+        let error = AudioError::BadThresholds {
+            floor_db: -20.0,
+            ceiling_db: -50.0,
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "energy ceiling -50 dBFS is not above the floor -20 dBFS"
+        );
+    }
+
+    #[test]
+    fn a_missing_model_names_the_path() {
+        let error = AudioError::ModelUnavailable {
+            path: "models/silero_vad.onnx".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "cannot read the Silero model at models/silero_vad.onnx"
         );
     }
 

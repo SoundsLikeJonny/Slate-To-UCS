@@ -59,6 +59,9 @@ pub struct Manifest {
     /// The whisper GGML models.
     #[serde(default)]
     pub whisper_model: Vec<Pin>,
+    /// The Silero VAD ONNX model.
+    #[serde(default)]
+    pub silero_model: Vec<Pin>,
 }
 
 /// The host a binary pin is selected for.
@@ -304,6 +307,7 @@ pub fn parse_manifest(text: &str) -> Result<Manifest, String> {
         .whisper_binary
         .iter()
         .chain(&manifest.whisper_model)
+        .chain(&manifest.silero_model)
     {
         validate_pin(pin)?;
     }
@@ -605,6 +609,7 @@ mod tests {
             .whisper_binary
             .iter()
             .chain(&manifest.whisper_model)
+            .chain(&manifest.silero_model)
         {
             assert!(is_sha256_hex(&pin.sha256), "{}: bad hash", pin.name);
             assert!(pin.url.starts_with("https://"), "{}: not https", pin.name);

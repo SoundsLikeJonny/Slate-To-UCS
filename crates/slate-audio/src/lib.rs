@@ -1,10 +1,12 @@
-//! Audio discovery, container decoding, and resampling for the transcription path.
+//! Audio discovery, container decoding, resampling and slate detection for the transcription
+//! path.
 //!
 //! Every file the review queue accepts passes through here before transcription: the folder
 //! is walked for audio, the container is decoded, the channels are folded to mono under a
 //! named [`DownmixPolicy`], and the result is resampled to the 16 kHz mono that Whisper
 //! expects. WAVE, BWF, RF64 and polywav are decoded here; FLAC, MP3, OGG Vorbis and ADTS AAC
-//! go through `symphonia` behind [`decode`].
+//! go through `symphonia` behind [`decode`]. [`segment`] then cuts the take into candidate
+//! slates and ranks them, reading frame probabilities from a [`VoiceDetector`].
 //!
 //! ```
 //! use slate_audio::{AudioBuffer, TRANSCRIPTION_RATE};
@@ -27,6 +29,8 @@ mod layout;
 mod process;
 mod resample;
 mod scan;
+mod segment;
+mod vad;
 mod wav;
 
 pub use buffer::AudioBuffer;
@@ -38,6 +42,13 @@ pub use resample::{output_len, resample_channel};
 pub use scan::{
     has_audio_magic, scan, ScanOptions, ScanReport, SkipReason, SkippedEntry, UnreadableDirectory,
     AUDIO_EXTENSIONS, DEFAULT_MAX_DEPTH,
+};
+pub use segment::{segment, RankReason, SegmentOptions, SlateRegion};
+#[cfg(feature = "silero")]
+pub use vad::{read_model, SileroDetector, SileroSession, SILERO_FRAME_LEN};
+pub use vad::{
+    EnergyDetector, EnergyThresholds, VoiceDetector, DEFAULT_CEILING_DB, DEFAULT_FLOOR_DB,
+    DEFAULT_FRAME_LEN,
 };
 pub use wav::{
     chunk_list, decode_file, encode_pcm16, parse, read_header, write_pcm16, BwfMetadata, Chunk,
