@@ -153,8 +153,8 @@ fn read_fmt_body(path: &Path, chunk: &Chunk) -> Result<Vec<u8>, AudioError> {
     file.take(chunk.len as u64)
         .read_to_end(&mut body)
         .map_err(|source| io_error(path, source))?;
-    // A time-of-check to time-of-use guard: `read_header` stored the body length it read, so
-    // this branch holds only when the file shrank between the two opens.
+    // A time-of-check to time-of-use guard: `read_header` stored the payload length the chunk
+    // header declares, so this branch holds only when the file shrank between the two opens.
     if body.len() < chunk.len {
         return Err(AudioError::Truncated {
             chunk: "fmt ",

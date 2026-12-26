@@ -216,32 +216,6 @@ describe("ipcFetch", () => {
     expect((error as EngineError).message).toBe("the shell grew a new failure");
   });
 
-  it.each([
-    "not_installed",
-    "startup_timeout",
-    "warm_timeout",
-    "unhealthy",
-    "unauthorised",
-    "schema_mismatch",
-    "request_too_large",
-    "endpoint_file",
-    "status",
-    "malformed",
-  ])("keeps the %s kind an engine error carries", async (kind) => {
-    bridge(async () => {
-      throw { kind, message: `the engine reported ${kind}` };
-    });
-
-    const error = await ipcFetch("http://ipc.invalid/predict", {
-      method: "POST",
-      body: JSON.stringify({ texts: ["a door"] }),
-    }).catch((caught: unknown) => caught);
-
-    expect(error).toBeInstanceOf(EngineError);
-    expect((error as EngineError).kind).toBe(kind);
-    expect((error as EngineError).message).toBe(`the engine reported ${kind}`);
-  });
-
   it.each(Object.keys(ALL_KINDS) as EngineErrorKind[])(
     "keeps the %s kind every engine error kind declares",
     async (kind) => {
@@ -256,6 +230,7 @@ describe("ipcFetch", () => {
 
       expect(error).toBeInstanceOf(EngineError);
       expect((error as EngineError).kind).toBe(kind);
+      expect((error as EngineError).message).toBe(`the shell reported ${kind}`);
     },
   );
 

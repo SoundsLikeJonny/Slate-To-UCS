@@ -30,5 +30,6 @@ added, and grants no filesystem or shell permission.
 The shell's lockfile change is not confined to new packages. `tauri-plugin-dialog = "2"` resolves to
 2.9.0 and moves `tauri` from 2.12.5 to 2.13.1, which re-resolves `tauri-utils` 2.11.1, `tao` 0.38.0,
 `wry` 0.58.2, `gtk` 0.19.0 and `rfd` 0.18.0, drops 20 crates the older tree carried and collapses
-29 duplicate entries. The resolved tree needs Rust 1.94, so the crate's `rust-version` moves from
-1.89 to 1.94.
+29 duplicate entries. The resolved tree needs Rust 1.97, because `cargo-platform` 0.3.5 declares
+that version and it is the highest in the graph, so the crate's `rust-version` moves from 1.89 to
+1.97.
