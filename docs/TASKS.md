@@ -236,6 +236,7 @@ has run and the PR is open. Format:
 - T062 — blocked — depends on T050
 - T063 — blocked — depends on T028 and T043
 - T064 — blocked — depends on T042, T044, T051, T052, T056 and T063
+- T058 — done (GPU run unverified) — `cargo test` 1012 passed exit 0, `cargo clippy --workspace --all-targets -- -D warnings` exit 0, `cargo llvm-cov -p slate-cli` 94.89% lines, `slate doctor` selected a cuda build beside a fake whisper and fell back to the cpu build with the setting unset — commit `e9d95c2` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 
 
 ## Owner decisions and external work
