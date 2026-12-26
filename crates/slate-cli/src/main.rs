@@ -17,6 +17,7 @@
 mod cmd;
 mod output;
 mod pipeline;
+mod rename;
 mod scan;
 mod whisper;
 
@@ -57,6 +58,18 @@ pub enum Command {
     /// | 3 | the run finished with at least one file failed |
     #[command(verbatim_doc_comment)]
     Scan(cmd::scan::ScanArgs),
+    /// Apply the names a scan plan predicted.
+    ///
+    /// Exit codes:
+    ///
+    /// | code | meaning |
+    /// |---|---|
+    /// | 0 | every row was renamed, copied, or would be |
+    /// | 1 | user error: bad arguments, a missing or unreadable plan, a missing directory, a journal that is not a journal |
+    /// | 2 | never returned by this command; the engine is not used |
+    /// | 3 | at least one row was skipped, blocked or failed |
+    #[command(verbatim_doc_comment)]
+    Rename(cmd::rename::RenameArgs),
     /// Transcribe an audio file to timed text with Whisper.
     Transcribe(cmd::transcribe::TranscribeArgs),
     /// Plan, apply or undo renames of slate files.
@@ -75,6 +88,7 @@ fn dispatch(cli: &Cli) -> u8 {
     match &cli.command {
         Command::Predict(args) => cmd::predict::run(args),
         Command::Scan(args) => cmd::scan::run(args),
+        Command::Rename(args) => cmd::rename::run(args),
         Command::Transcribe(args) => cmd::transcribe::run(args),
         Command::Tag(args) => cmd::tag::run(args),
         Command::Doctor => cmd::doctor::run(),
@@ -156,6 +170,73 @@ mod tests {
     #[test]
     fn scan_requires_a_directory() {
         let err = Cli::try_parse_from(["slate", "scan"]).expect_err("rejected");
+
+        assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+    }
+
+    #[test]
+    fn parses_rename_with_a_directory() {
+        let cli = Cli::try_parse_from(["slate", "rename", "takes"]).expect("parsed");
+
+        match cli.command {
+            Command::Rename(args) => {
+                assert_eq!(args.directory, std::path::PathBuf::from("takes"));
+                assert!(args.plan.is_none());
+                assert!(!args.apply);
+                assert!(args.undo.is_none());
+                assert!(args.copy_to.is_none());
+                assert!(!args.recursive);
+                assert!(!args.json);
+            }
+            other => panic!("expected rename, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_rename_with_every_option() {
+        let cli = Cli::try_parse_from([
+            "slate",
+            "rename",
+            "takes",
+            "--plan",
+            "plan.json",
+            "--apply",
+            "--copy-to",
+            "out",
+            "--recursive",
+            "--json",
+        ])
+        .expect("parsed");
+
+        match cli.command {
+            Command::Rename(args) => {
+                assert_eq!(args.plan, Some(std::path::PathBuf::from("plan.json")));
+                assert!(args.apply);
+                assert_eq!(args.copy_to, Some(std::path::PathBuf::from("out")));
+                assert!(args.recursive);
+                assert!(args.json);
+            }
+            other => panic!("expected rename, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_rename_with_undo() {
+        let cli =
+            Cli::try_parse_from(["slate", "rename", "takes", "--undo", "j.json"]).expect("parsed");
+
+        match cli.command {
+            Command::Rename(args) => {
+                assert_eq!(args.undo, Some(std::path::PathBuf::from("j.json")));
+                assert!(args.plan.is_none());
+            }
+            other => panic!("expected rename, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn rename_requires_a_directory() {
+        let err = Cli::try_parse_from(["slate", "rename"]).expect_err("rejected");
 
         assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
     }
