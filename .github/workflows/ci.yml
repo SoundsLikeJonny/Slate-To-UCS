@@ -50,11 +50,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: coverage floors
-        run: cargo llvm-cov --workspace --fail-under-lines 85 --lcov --output-path lcov.info
+        run: cargo xtask coverage
       - uses: actions/upload-artifact@v4
         with:
           name: coverage
-          path: lcov.info
+          path: target/coverage/*.json
           retention-days: 7
 
   versions:

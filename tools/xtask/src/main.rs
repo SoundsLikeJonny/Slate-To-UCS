@@ -10,8 +10,10 @@
 
 mod bump;
 mod changelog;
+mod coverage;
 mod docs_check;
 mod fetch_reaper_sdk;
+mod fuzz;
 mod gen_golden;
 mod plan_check;
 mod reaper_install;
@@ -48,14 +50,8 @@ fn main() -> ExitCode {
         "sync-taxonomy" => sync_taxonomy::run(rest),
         "fetch-reaper-sdk" => fetch_reaper_sdk::run(rest),
         "reaper-install" => reaper_install::run(rest),
-        "coverage" => run_tool(
-            "cargo",
-            &["llvm-cov", "--workspace", "--fail-under-lines", "85"],
-        ),
-        "fuzz" => run_tool(
-            "cargo",
-            &["fuzz", "run", "parse_wav", "--", "-max_total_time=60"],
-        ),
+        "coverage" => coverage::run(rest),
+        "fuzz" => fuzz::run(rest),
         "-h" | "--help" | "help" => {
             println!("{}", usage());
             Ok(())
@@ -94,23 +90,10 @@ fn usage() -> String {
         "  fetch-reaper-sdk      download the pinned REAPER extension headers",
         "  reaper-install [--resource-dir DIR] [--portable DIR] [--uninstall]",
         "                        install or remove the REAPER scripts, reversibly",
-        "  coverage              cargo llvm-cov with the enforced floor",
-        "  fuzz                  60 s fuzz smoke on the WAV parser",
+        "  coverage              per-crate line floors from docs/TESTING.md",
+        "  fuzz [--seconds N]    60 s fuzz smoke on the WAV and RF64 parser",
     ]
     .join("\n")
-}
-
-/// Run an external tool, reporting a missing tool as an actionable message.
-fn run_tool(program: &str, args: &[&str]) -> Result<(), String> {
-    let status = std::process::Command::new(program)
-        .args(args)
-        .status()
-        .map_err(|e| format!("{program} is not installed or not on PATH: {e}"))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("{program} {} failed", args.join(" ")))
-    }
 }
 
 #[cfg(test)]

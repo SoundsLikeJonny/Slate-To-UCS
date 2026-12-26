@@ -302,3 +302,7 @@ secrets/
 coverage/
 htmlcov/
 *.profraw
+
+# libFuzzer corpora and crash artefacts are local state, not source
+crates/slate-audio/fuzz/corpus/
+crates/slate-audio/fuzz/artifacts/
