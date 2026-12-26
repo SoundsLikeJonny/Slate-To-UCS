@@ -14,6 +14,7 @@
 #![allow(unreachable_pub)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod backend;
 mod cmd;
 mod output;
 mod pipeline;

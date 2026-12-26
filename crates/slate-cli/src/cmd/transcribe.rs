@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use clap::Args;
 use slate_audio::ScanOptions;
 
+use crate::backend::BackendError;
 use crate::pipeline::{CancelToken, FileOutcome, FileResult, PipelineError, Progress, Transcriber};
 use crate::whisper::{TranscribeError, Transcript, WhisperConfig};
 use crate::{EXIT_ENGINE, EXIT_PARTIAL, EXIT_USER};
@@ -38,11 +39,10 @@ pub fn run(args: &TranscribeArgs) -> u8 {
 
 /// Transcribe one file.
 fn run_single(args: &TranscribeArgs) -> u8 {
-    let transcriber = Transcriber::new(
-        WhisperConfig::from_env(),
-        CancelToken::new(),
-        std::env::temp_dir(),
-    );
+    let transcriber = match transcriber() {
+        Ok(transcriber) => transcriber,
+        Err(error) => return backend_failure(&error),
+    };
     match transcriber.transcribe_file(&args.path) {
         Ok(transcript) => {
             print_transcript(&args.path, &transcript, args.json);
@@ -57,11 +57,10 @@ fn run_single(args: &TranscribeArgs) -> u8 {
 
 /// Transcribe every audio file under the path.
 fn run_batch(args: &TranscribeArgs) -> u8 {
-    let transcriber = Transcriber::new(
-        WhisperConfig::from_env(),
-        CancelToken::new(),
-        std::env::temp_dir(),
-    );
+    let transcriber = match transcriber() {
+        Ok(transcriber) => transcriber,
+        Err(error) => return backend_failure(&error),
+    };
     let mut progress = |event: Progress| report_progress(&event, args.json);
     match transcriber.run_batch(&args.path, &ScanOptions::default(), &mut progress) {
         Ok(outcome) => {
@@ -91,6 +90,27 @@ fn run_batch(args: &TranscribeArgs) -> u8 {
             exit_code(&error)
         }
     }
+}
+
+/// A transcriber over the whisper build the environment selects.
+///
+/// # Errors
+///
+/// Returns [`BackendError`] when the backend setting is not a backend name, or names an
+/// accelerated build that is not installed.
+fn transcriber() -> Result<Transcriber, BackendError> {
+    let resolved = WhisperConfig::resolve_from_env()?;
+    Ok(Transcriber::new(
+        resolved.config,
+        CancelToken::new(),
+        std::env::temp_dir(),
+    ))
+}
+
+/// Report a backend failure and return its exit code.
+fn backend_failure(error: &BackendError) -> u8 {
+    eprintln!("slate: {error}");
+    EXIT_USER
 }
 
 /// The documented exit code for a pipeline failure.
@@ -438,5 +458,23 @@ mod tests {
     #[test]
     fn an_empty_transcript_prints_a_note_instead_of_rows() {
         print_transcript(Path::new("take.wav"), &Transcript::default(), false);
+    }
+
+    #[test]
+    fn a_backend_failure_exits_one() {
+        let error = BackendError::UnknownPreference {
+            value: "gpu".into(),
+        };
+
+        assert_eq!(backend_failure(&error), EXIT_USER);
+    }
+
+    #[test]
+    fn a_transcriber_is_built_or_the_backend_is_refused() {
+        // The test process may carry the setting, so a refusal is asserted as a refusal.
+        match transcriber() {
+            Ok(transcriber) => assert!(!transcriber.model().as_os_str().is_empty()),
+            Err(error) => assert!(matches!(error, BackendError::NotAvailable { .. })),
+        }
     }
 }

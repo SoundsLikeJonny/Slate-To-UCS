@@ -102,11 +102,9 @@ fn scan(args: &ScanArgs) -> Result<u8, ScanError> {
     }
     let request = request_from(args);
     let engine = Engine::connect_or_spawn()?;
-    let transcriber = Transcriber::new(
-        WhisperConfig::from_env(),
-        CancelToken::new(),
-        std::env::temp_dir(),
-    );
+    let resolved =
+        WhisperConfig::resolve_from_env().map_err(|error| ScanError::User(error.to_string()))?;
+    let transcriber = Transcriber::new(resolved.config, CancelToken::new(), std::env::temp_dir());
     let mut progress = |event: Progress| report_progress(&event, args.json || args.csv);
     let outcome = run_scan(&request, &transcriber, &engine, &mut progress)?;
 

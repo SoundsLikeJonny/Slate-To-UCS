@@ -10,6 +10,8 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use crate::backend::{self, BackendError, BackendPreference, Selection};
+
 /// Environment variable naming the Whisper executable.
 pub const WHISPER_BIN_ENV: &str = "SLATE_WHISPER_BIN";
 /// Environment variable naming the model file.
@@ -71,13 +73,76 @@ pub struct WhisperConfig {
 
 impl WhisperConfig {
     /// Read the configuration from the environment, falling back to the documented defaults.
+    ///
+    /// The binary is the configured one, before any backend is selected; use
+    /// [`WhisperConfig::resolve_from_env`] to run a transcription.
     #[must_use]
     pub fn from_env() -> Self {
-        let binary = std::env::var_os(WHISPER_BIN_ENV)
-            .map_or_else(|| PathBuf::from(DEFAULT_WHISPER_BIN), PathBuf::from);
-        let model = std::env::var_os(WHISPER_MODEL_ENV)
-            .map_or_else(|| PathBuf::from(DEFAULT_WHISPER_MODEL), PathBuf::from);
-        Self { binary, model }
+        Self {
+            binary: Self::base_binary(),
+            model: Self::model_path(),
+        }
+    }
+
+    /// Read the configuration from the environment and select a backend.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BackendError`] when `SLATE_WHISPER_BACKEND` is not a backend name, or names
+    /// an accelerated build that is not installed.
+    pub fn resolve_from_env() -> Result<ResolvedWhisper, BackendError> {
+        Self::resolve_from_env_with(&|path| path.is_file())
+    }
+
+    /// As [`WhisperConfig::resolve_from_env`], with the file probe injected.
+    ///
+    /// # Errors
+    ///
+    /// As [`WhisperConfig::resolve_from_env`].
+    pub fn resolve_from_env_with(
+        exists: &dyn Fn(&Path) -> bool,
+    ) -> Result<ResolvedWhisper, BackendError> {
+        let preference = backend::preference_from_env()?;
+        Self::resolve(
+            &Self::base_binary(),
+            &Self::model_path(),
+            preference,
+            exists,
+        )
+    }
+
+    /// Select a backend for `base` and build the configuration that runs it.
+    ///
+    /// # Errors
+    ///
+    /// As [`WhisperConfig::resolve_from_env`].
+    pub fn resolve(
+        base: &Path,
+        model: &Path,
+        preference: BackendPreference,
+        exists: &dyn Fn(&Path) -> bool,
+    ) -> Result<ResolvedWhisper, BackendError> {
+        let probe = backend::Probe::probe_with(base, exists);
+        let selection = backend::select(preference, &probe)?;
+        Ok(ResolvedWhisper {
+            config: Self {
+                binary: selection.binary.clone(),
+                model: model.to_path_buf(),
+            },
+            selection,
+        })
+    }
+
+    /// The executable the environment names, or the default.
+    fn base_binary() -> PathBuf {
+        std::env::var_os(WHISPER_BIN_ENV)
+            .map_or_else(|| PathBuf::from(DEFAULT_WHISPER_BIN), PathBuf::from)
+    }
+
+    /// The model file the environment names, or the default.
+    fn model_path() -> PathBuf {
+        std::env::var_os(WHISPER_MODEL_ENV)
+            .map_or_else(|| PathBuf::from(DEFAULT_WHISPER_MODEL), PathBuf::from)
     }
 
     /// The argument list for one transcription.
@@ -99,6 +164,15 @@ impl WhisperConfig {
             OsString::from("-nt"),
         ]
     }
+}
+
+/// The whisper configuration and the backend decision behind it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedWhisper {
+    /// The executable and model a run uses.
+    pub config: WhisperConfig,
+    /// The build that was selected, and why.
+    pub selection: Selection,
 }
 
 /// The two paths one transcription writes: the output base and the JSON beside it.
@@ -292,6 +366,7 @@ pub fn read_output(path: &Path) -> Result<Transcript, TranscribeError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::Backend;
 
     fn config() -> WhisperConfig {
         WhisperConfig {
@@ -344,6 +419,90 @@ mod tests {
 
         assert!(!config.binary.as_os_str().is_empty());
         assert!(!config.model.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn resolve_selects_an_accelerated_build_when_one_is_present() {
+        let base = Path::new("/opt/whisper/whisper-cli");
+        let exists = |path: &Path| path == Path::new("/opt/whisper/whisper-cli-cuda");
+
+        let resolved = WhisperConfig::resolve(
+            base,
+            Path::new("models/ggml-base.en.bin"),
+            BackendPreference::Auto,
+            &exists,
+        )
+        .expect("resolved");
+
+        assert_eq!(
+            resolved.config.binary,
+            PathBuf::from("/opt/whisper/whisper-cli-cuda")
+        );
+        assert_eq!(resolved.selection.backend, Backend::Cuda);
+    }
+
+    #[test]
+    fn resolve_falls_back_to_the_configured_binary() {
+        let base = Path::new("/opt/whisper/whisper-cli");
+
+        let resolved = WhisperConfig::resolve(
+            base,
+            Path::new("models/ggml-base.en.bin"),
+            BackendPreference::Auto,
+            &|_| false,
+        )
+        .expect("resolved");
+
+        assert_eq!(resolved.config.binary, base);
+        assert_eq!(resolved.selection.backend, Backend::Cpu);
+    }
+
+    #[test]
+    fn resolve_keeps_the_model_it_was_given() {
+        let resolved = WhisperConfig::resolve(
+            Path::new("whisper-cli"),
+            Path::new("models/ggml-small.en.bin"),
+            BackendPreference::Only(Backend::Cpu),
+            &|_| false,
+        )
+        .expect("resolved");
+
+        assert_eq!(
+            resolved.config.model,
+            PathBuf::from("models/ggml-small.en.bin")
+        );
+    }
+
+    #[test]
+    fn resolve_refuses_a_requested_build_that_is_missing() {
+        let error = WhisperConfig::resolve(
+            Path::new("/opt/whisper/whisper-cli"),
+            Path::new("models/ggml-base.en.bin"),
+            BackendPreference::Only(Backend::Vulkan),
+            &|_| false,
+        )
+        .expect_err("missing vulkan");
+
+        assert!(matches!(
+            error,
+            BackendError::NotAvailable {
+                backend: Backend::Vulkan,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn resolve_from_env_with_selects_a_backend() {
+        // The test process may carry the setting, so a refusal is asserted as a refusal
+        // rather than as a value.
+        match WhisperConfig::resolve_from_env_with(&|_| false) {
+            Ok(resolved) => {
+                assert!(!resolved.config.binary.as_os_str().is_empty());
+                assert!(!resolved.config.model.as_os_str().is_empty());
+            }
+            Err(error) => assert!(matches!(error, BackendError::NotAvailable { .. })),
+        }
     }
 
     #[test]
