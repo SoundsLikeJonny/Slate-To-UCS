@@ -5,6 +5,7 @@
 //! a temporary file in the same directory, flushed, then renamed over the original, so a
 //! crash leaves either the old file or the new one and never a half-written take.
 
+use std::borrow::Cow;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -41,8 +42,12 @@ pub struct RewriteOutcome {
 /// Rewrite the `bext` and `iXML` chunks of a WAVE file in place.
 ///
 /// Every other chunk keeps its payload byte for byte and its position in the file, so the
-/// audio payload is identical before and after. The new container is written to a
-/// temporary file beside the original, flushed to disk, then renamed over it.
+/// audio payload is identical before and after. A `bext` field whose value did not change
+/// keeps its original bytes, padding included, so a rewrite that only moves the slate leaves
+/// the time reference, the origination date and time, the originator, the originator
+/// reference, the UMID, the loudness values and the coding history exactly as the recorder
+/// wrote them. The new container is written to a temporary file beside the original, flushed
+/// to disk, then renamed over it.
 ///
 /// # Errors
 ///
@@ -81,7 +86,7 @@ fn rewrite_bytes(
     })?;
 
     let bext_body = update.bext.as_ref().map(BwfMetadata::to_bytes);
-    let mut out: Vec<([u8; 4], &[u8])> = Vec::with_capacity(chunks.len() + 2);
+    let mut out: Vec<([u8; 4], Cow<'_, [u8]>)> = Vec::with_capacity(chunks.len() + 2);
     let mut replaced = 0;
     let mut has_bext = false;
     let mut has_ixml = false;
@@ -91,25 +96,25 @@ fn rewrite_bytes(
         match &chunk.id {
             b"bext" => {
                 has_bext = true;
-                match &bext_body {
-                    Some(body) => {
-                        out.push((*b"bext", body));
+                match &update.bext {
+                    Some(bext) => {
+                        out.push((*b"bext", Cow::Owned(bext.to_bytes_over(payload))));
                         replaced += 1;
                     }
-                    None => out.push((*b"bext", payload)),
+                    None => out.push((*b"bext", Cow::Borrowed(payload))),
                 }
             }
             b"iXML" => {
                 has_ixml = true;
                 match &update.ixml {
                     Some(text) => {
-                        out.push((*b"iXML", text.as_bytes()));
+                        out.push((*b"iXML", Cow::Borrowed(text.as_bytes())));
                         replaced += 1;
                     }
-                    None => out.push((*b"iXML", payload)),
+                    None => out.push((*b"iXML", Cow::Borrowed(payload))),
                 }
             }
-            id => out.push((*id, payload)),
+            id => out.push((*id, Cow::Borrowed(payload))),
         }
     }
 
@@ -120,7 +125,7 @@ fn rewrite_bytes(
         .map_or(0, |at| at + 1);
     if let Some(body) = &bext_body {
         if !has_bext {
-            out.insert(insert_at, (*b"bext", body));
+            out.insert(insert_at, (*b"bext", Cow::Owned(body.clone())));
             added += 1;
         }
     }
@@ -129,13 +134,14 @@ fn rewrite_bytes(
     }
     if let Some(text) = &update.ixml {
         if !has_ixml {
-            out.insert(insert_at, (*b"iXML", text.as_bytes()));
+            out.insert(insert_at, (*b"iXML", Cow::Borrowed(text.as_bytes())));
             added += 1;
         }
     }
 
     let mut body = Vec::from(*b"WAVE");
     for (id, payload) in &out {
+        let payload = payload.as_ref();
         let size = riff_size(payload.len()).ok_or_else(|| TaggerError::UnsupportedContainer {
             path: path.to_path_buf(),
             reason: format!(
@@ -202,7 +208,7 @@ fn temp_path(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use slate_audio::parse;
+    use slate_audio::{chunk_list, parse};
 
     /// A RIFF container around the given chunks, padding odd lengths.
     fn riff(chunks: &[([u8; 4], Vec<u8>)]) -> Vec<u8> {
@@ -245,6 +251,79 @@ mod tests {
             coding_history: "A=PCM,F=8000,W=16,M=mono\r\n".to_string(),
             ..BwfMetadata::default()
         }
+    }
+
+    /// A `bext` body with every field this crate models filled in.
+    fn full_bext(description: &str) -> BwfMetadata {
+        BwfMetadata {
+            description: description.to_string(),
+            originator: "Sound Devices".to_string(),
+            originator_reference: "MIXPRE10_0001".to_string(),
+            origination_date: "2026-12-01".to_string(),
+            origination_time: "14:02:07".to_string(),
+            time_reference: 86_400 * 48_000,
+            version: 2,
+            umid: [7; 64],
+            loudness_value: -2_300,
+            loudness_range: 640,
+            max_true_peak_level: -120,
+            max_momentary_loudness: -1_800,
+            max_short_term_loudness: -1_950,
+            coding_history: "A=PCM,F=48000,W=24,M=stereo\r\n".to_string(),
+        }
+    }
+
+    /// A `bext` body as a recorder writes it: space-padded text and a NUL-padded coding
+    /// history.
+    fn padded_bext(description: &str) -> Vec<u8> {
+        let mut body = full_bext(description).to_bytes();
+        body[256..288].fill(b' ');
+        body[256..256 + 13].copy_from_slice(b"Sound Devices");
+        body.extend_from_slice(&[0_u8; 6]);
+        body
+    }
+
+    /// The raw payload of the first chunk with `id` in a file.
+    fn chunk_payload(file: &[u8], id: &[u8; 4]) -> Vec<u8> {
+        let chunks = chunk_list(file).expect("chunks");
+        let chunk = chunks
+            .iter()
+            .find(|chunk| &chunk.id == id)
+            .expect("chunk present");
+        chunk.payload(file).to_vec()
+    }
+
+    /// Rewrite one iXML element of a file and return the chunk text that resulted.
+    fn rewrite_ixml_element(ixml: &str, tag: &str, value: &str) -> String {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write(
+            dir.path(),
+            "take.wav",
+            &riff(&[
+                (*b"fmt ", fmt()),
+                (*b"iXML", ixml.as_bytes().to_vec()),
+                (*b"data", vec![0, 0]),
+            ]),
+        );
+        let existing = parse(&std::fs::read(&path).expect("read"))
+            .expect("decoded")
+            .ixml
+            .expect("ixml");
+
+        rewrite(
+            &path,
+            &MetadataUpdate {
+                bext: None,
+                ixml: Some(existing.with_element(tag, value)),
+            },
+        )
+        .expect("rewritten");
+
+        parse(&std::fs::read(&path).expect("read"))
+            .expect("decoded")
+            .ixml
+            .expect("ixml")
+            .raw
     }
 
     fn write(dir: &Path, name: &str, bytes: &[u8]) -> PathBuf {
@@ -479,5 +558,155 @@ mod tests {
         let temp = temp_path(Path::new("/"));
 
         assert_eq!(temp, PathBuf::from("/.slate.slate-tmp"));
+    }
+
+    #[test]
+    fn a_rewrite_keeps_every_untouched_bext_field_byte_for_byte() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let original = padded_bext("old slate");
+        let path = write(
+            dir.path(),
+            "take.wav",
+            &riff(&[
+                (*b"fmt ", fmt()),
+                (*b"bext", original.clone()),
+                (*b"data", vec![0, 0]),
+            ]),
+        );
+
+        rewrite(
+            &path,
+            &MetadataUpdate {
+                bext: Some(full_bext("new slate")),
+                ixml: None,
+            },
+        )
+        .expect("rewritten");
+
+        let file = std::fs::read(&path).expect("read");
+        let written = chunk_payload(&file, b"bext");
+        assert_eq!(&written[256..288], &original[256..288], "originator");
+        assert_eq!(
+            &written[288..320],
+            &original[288..320],
+            "originator reference"
+        );
+        assert_eq!(&written[320..330], &original[320..330], "origination date");
+        assert_eq!(&written[330..338], &original[330..338], "origination time");
+        assert_eq!(&written[338..346], &original[338..346], "time reference");
+        assert_eq!(&written[346..348], &original[346..348], "version");
+        assert_eq!(&written[348..412], &original[348..412], "umid");
+        assert_eq!(&written[412..422], &original[412..422], "loudness");
+        assert_eq!(&written[602..], &original[602..], "coding history");
+        assert_eq!(written.len(), original.len());
+    }
+
+    #[test]
+    fn a_rewrite_writes_the_changed_bext_description() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let original = padded_bext("old slate");
+        let path = write(
+            dir.path(),
+            "take.wav",
+            &riff(&[
+                (*b"fmt ", fmt()),
+                (*b"bext", original.clone()),
+                (*b"data", vec![0, 0]),
+            ]),
+        );
+
+        rewrite(
+            &path,
+            &MetadataUpdate {
+                bext: Some(full_bext("new slate")),
+                ixml: None,
+            },
+        )
+        .expect("rewritten");
+
+        let file = std::fs::read(&path).expect("read");
+        let written = chunk_payload(&file, b"bext");
+        assert_ne!(&written[0..256], &original[0..256]);
+        assert_eq!(
+            parse(&file)
+                .expect("decoded")
+                .bwf
+                .expect("bext")
+                .description,
+            "new slate"
+        );
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_bext_time_reference_and_originator_values() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write(
+            dir.path(),
+            "take.wav",
+            &riff(&[
+                (*b"fmt ", fmt()),
+                (*b"bext", padded_bext("old slate")),
+                (*b"data", vec![0, 0]),
+            ]),
+        );
+
+        rewrite(
+            &path,
+            &MetadataUpdate {
+                bext: Some(full_bext("new slate")),
+                ixml: None,
+            },
+        )
+        .expect("rewritten");
+
+        let bwf = parse(&std::fs::read(&path).expect("read"))
+            .expect("decoded")
+            .bwf
+            .expect("bext");
+        assert_eq!(bwf.time_reference, 86_400 * 48_000);
+        assert_eq!(bwf.origination_date, "2026-12-01");
+        assert_eq!(bwf.origination_time, "14:02:07");
+        assert_eq!(bwf.originator, "Sound Devices");
+        assert_eq!(bwf.originator_reference, "MIXPRE10_0001");
+        assert_eq!(bwf.umid, [7; 64]);
+        assert_eq!(bwf.loudness_value, -2_300);
+        assert_eq!(bwf.coding_history, "A=PCM,F=48000,W=24,M=stereo\r\n");
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_ixml_speed_and_timecode_elements() {
+        let ixml = "<BWFXML><PROJECT>Night Shift</PROJECT><SCENE>12A</SCENE>\
+                    <TAKE>3</TAKE><NOTE>door only</NOTE>\
+                    <SPEED><MASTER_SPEED>48000/48000</MASTER_SPEED>\
+                    <CURRENT_SPEED>48000/48000</CURRENT_SPEED>\
+                    <TIMECODE_RATE>25/1</TIMECODE_RATE>\
+                    <TIMECODE_FLAG>NDF</TIMECODE_FLAG></SPEED>\
+                    <BWF_ORIGINATION_DATE>2026-12-01</BWF_ORIGINATION_DATE>\
+                    <BWF_ORIGINATION_TIME>14:02:07</BWF_ORIGINATION_TIME></BWFXML>";
+
+        let written = rewrite_ixml_element(ixml, "SCENE", "14B");
+
+        assert!(written.contains(
+            "<SPEED><MASTER_SPEED>48000/48000</MASTER_SPEED>\
+             <CURRENT_SPEED>48000/48000</CURRENT_SPEED>\
+             <TIMECODE_RATE>25/1</TIMECODE_RATE>\
+             <TIMECODE_FLAG>NDF</TIMECODE_FLAG></SPEED>"
+        ));
+        assert!(written.contains("<SCENE>14B</SCENE>"));
+        assert!(!written.contains("<SCENE>12A</SCENE>"));
+    }
+
+    #[test]
+    fn a_rewrite_keeps_the_ixml_bwf_origination_elements() {
+        let ixml = "<BWFXML><SCENE>12A</SCENE><NOTE>door only</NOTE>\
+                    <BWF_ORIGINATION_DATE>2026-12-01</BWF_ORIGINATION_DATE>\
+                    <BWF_ORIGINATION_TIME>14:02:07</BWF_ORIGINATION_TIME></BWFXML>";
+
+        let written = rewrite_ixml_element(ixml, "NOTE", "gate only");
+
+        assert!(written.contains("<BWF_ORIGINATION_DATE>2026-12-01</BWF_ORIGINATION_DATE>"));
+        assert!(written.contains("<BWF_ORIGINATION_TIME>14:02:07</BWF_ORIGINATION_TIME>"));
+        assert!(written.contains("<NOTE>gate only</NOTE>"));
+        assert!(written.contains("<SCENE>12A</SCENE>"));
     }
 }

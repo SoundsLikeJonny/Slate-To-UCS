@@ -127,6 +127,68 @@ impl BwfMetadata {
         out.extend_from_slice(self.coding_history.as_bytes());
         out
     }
+
+    /// Serialise over an existing chunk body, keeping every field that did not change byte
+    /// for byte.
+    ///
+    /// A recorder pads its text fields with spaces and its coding history with NULs, and the
+    /// reader trims both, so writing a whole chunk from the parsed values would normalise
+    /// padding the recordist never asked to change. A rewrite that only moves the slate goes
+    /// through here instead, which leaves the time reference, the origination date and time,
+    /// the originator, the originator reference, the UMID, the loudness values and the coding
+    /// history exactly as the recorder wrote them.
+    #[must_use]
+    pub fn to_bytes_over(&self, original: &[u8]) -> Vec<u8> {
+        let current = parse_bext(original);
+        let mut out = original.to_vec();
+        if out.len() < BEXT_HEADER_LEN {
+            out.resize(BEXT_HEADER_LEN, 0);
+        }
+        if self.description != current.description {
+            write_field(&mut out[0..256], &self.description);
+        }
+        if self.originator != current.originator {
+            write_field(&mut out[256..288], &self.originator);
+        }
+        if self.originator_reference != current.originator_reference {
+            write_field(&mut out[288..320], &self.originator_reference);
+        }
+        if self.origination_date != current.origination_date {
+            write_field(&mut out[320..330], &self.origination_date);
+        }
+        if self.origination_time != current.origination_time {
+            write_field(&mut out[330..338], &self.origination_time);
+        }
+        if self.time_reference != current.time_reference {
+            out[338..346].copy_from_slice(&self.time_reference.to_le_bytes());
+        }
+        if self.version != current.version {
+            out[346..348].copy_from_slice(&self.version.to_le_bytes());
+        }
+        if self.umid != current.umid {
+            out[348..412].copy_from_slice(&self.umid);
+        }
+        if self.loudness_value != current.loudness_value {
+            out[412..414].copy_from_slice(&self.loudness_value.to_le_bytes());
+        }
+        if self.loudness_range != current.loudness_range {
+            out[414..416].copy_from_slice(&self.loudness_range.to_le_bytes());
+        }
+        if self.max_true_peak_level != current.max_true_peak_level {
+            out[416..418].copy_from_slice(&self.max_true_peak_level.to_le_bytes());
+        }
+        if self.max_momentary_loudness != current.max_momentary_loudness {
+            out[418..420].copy_from_slice(&self.max_momentary_loudness.to_le_bytes());
+        }
+        if self.max_short_term_loudness != current.max_short_term_loudness {
+            out[420..422].copy_from_slice(&self.max_short_term_loudness.to_le_bytes());
+        }
+        if self.coding_history != current.coding_history {
+            out.truncate(BEXT_HEADER_LEN);
+            out.extend_from_slice(self.coding_history.as_bytes());
+        }
+        out
+    }
 }
 
 /// The iXML fields a recorder writes beside the `bext` slate.
@@ -2024,6 +2086,99 @@ mod tests {
         assert_eq!(metadata.max_true_peak_level, -120);
         assert_eq!(metadata.umid, [7; 64]);
         assert_eq!(metadata.version, 2);
+    }
+
+    /// A `bext` body as a recorder writes it: space-padded text and a NUL-padded coding
+    /// history.
+    fn padded_bext() -> Vec<u8> {
+        let mut body = full_bext().to_bytes();
+        body[256..288].fill(b' ');
+        body[256..256 + 13].copy_from_slice(b"Sound Devices");
+        body.extend_from_slice(&[0_u8; 6]);
+        body
+    }
+
+    #[test]
+    fn a_rewrite_over_an_existing_bext_keeps_every_untouched_field_byte_for_byte() {
+        let original = padded_bext();
+        let mut changed = parse_bext(&original);
+        changed.description = "INT alley, gate".to_string();
+
+        let written = changed.to_bytes_over(&original);
+
+        assert_eq!(&written[256..288], &original[256..288], "originator");
+        assert_eq!(
+            &written[288..320],
+            &original[288..320],
+            "originator reference"
+        );
+        assert_eq!(&written[320..330], &original[320..330], "origination date");
+        assert_eq!(&written[330..338], &original[330..338], "origination time");
+        assert_eq!(&written[338..346], &original[338..346], "time reference");
+        assert_eq!(&written[346..348], &original[346..348], "version");
+        assert_eq!(&written[348..412], &original[348..412], "umid");
+        assert_eq!(&written[412..422], &original[412..422], "loudness");
+        assert_eq!(&written[602..], &original[602..], "coding history");
+        assert_eq!(written.len(), original.len());
+    }
+
+    #[test]
+    fn a_rewrite_over_an_existing_bext_writes_the_changed_description() {
+        let original = padded_bext();
+        let mut changed = parse_bext(&original);
+        changed.description = "INT alley, gate".to_string();
+
+        let written = changed.to_bytes_over(&original);
+
+        assert_ne!(&written[0..256], &original[0..256]);
+        assert_eq!(parse_bext(&written).description, "INT alley, gate");
+    }
+
+    #[test]
+    fn a_rewrite_over_an_unchanged_bext_returns_the_original_bytes() {
+        let original = padded_bext();
+
+        let written = parse_bext(&original).to_bytes_over(&original);
+
+        assert_eq!(written, original);
+    }
+
+    #[test]
+    fn a_changed_time_reference_is_written_over_its_own_range_only() {
+        let original = padded_bext();
+        let mut changed = parse_bext(&original);
+        changed.time_reference = 12_345;
+
+        let written = changed.to_bytes_over(&original);
+
+        assert_eq!(&written[338..346], &12_345_u64.to_le_bytes());
+        assert_eq!(&written[..338], &original[..338]);
+        assert_eq!(&written[346..], &original[346..]);
+    }
+
+    #[test]
+    fn a_changed_coding_history_replaces_the_tail() {
+        let original = padded_bext();
+        let mut changed = parse_bext(&original);
+        changed.coding_history = "A=PCM,F=96000,W=24,M=stereo\r\n".to_string();
+
+        let written = changed.to_bytes_over(&original);
+
+        let history = b"A=PCM,F=96000,W=24,M=stereo\r\n";
+        assert_eq!(&written[BEXT_HEADER_LEN..], history);
+        assert_eq!(written.len(), BEXT_HEADER_LEN + history.len());
+    }
+
+    #[test]
+    fn a_rewrite_over_a_short_bext_extends_it_to_the_fixed_header() {
+        let original = b"take 3";
+        let unchanged = parse_bext(original);
+
+        let written = unchanged.to_bytes_over(original);
+
+        assert_eq!(written.len(), BEXT_HEADER_LEN);
+        assert_eq!(&written[..6], b"take 3");
+        assert!(written[6..].iter().all(|byte| *byte == 0));
     }
 
     #[test]

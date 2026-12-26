@@ -120,6 +120,8 @@ fn absolute(directory: &Path) -> PathBuf {
 mod tests {
     use super::*;
     use crate::plan::{plan_renames, PlanOptions, RenameRequest};
+    use sha2::{Digest, Sha256};
+    use slate_audio::{write_pcm16, AudioBuffer};
 
     fn dir_with(names: &[&str]) -> tempfile::TempDir {
         let dir = tempfile::tempdir().expect("temp dir");
@@ -328,5 +330,21 @@ mod tests {
             .filter(|n| n.contains("tmp"))
             .collect();
         assert!(leftovers.is_empty(), "leftovers: {leftovers:?}");
+    }
+
+    #[test]
+    fn a_rename_leaves_the_file_contents_untouched() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("a.wav");
+        let buffer = AudioBuffer::new(8_000, 1, vec![0.25; 16]).expect("buffer");
+        write_pcm16(&path, &buffer).expect("written");
+        let before = Sha256::digest(std::fs::read(&path).expect("read"));
+        let plan = plan_for(dir.path(), &[("a.wav", "x.wav")]);
+
+        apply(&plan, "t").expect("apply");
+
+        let after = Sha256::digest(std::fs::read(dir.path().join("x.wav")).expect("read"));
+        assert_eq!(before, after);
+        assert!(!path.exists());
     }
 }
