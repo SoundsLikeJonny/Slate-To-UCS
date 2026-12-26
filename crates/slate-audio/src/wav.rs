@@ -54,6 +54,8 @@ impl BwfMetadata {
 pub struct WavFile {
     /// The decoded samples.
     pub audio: AudioBuffer,
+    /// The container width in bits from the `fmt ` chunk.
+    pub bits_per_sample: Option<u16>,
     /// The `bext` fields, when the file has a readable chunk.
     pub bwf: Option<BwfMetadata>,
 }
@@ -131,7 +133,11 @@ pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
     let data = data.ok_or(AudioError::MissingChunk("data"))?;
 
     let audio = format.decode(data)?;
-    Ok(WavFile { audio, bwf })
+    Ok(WavFile {
+        audio,
+        bits_per_sample: Some(format.bits),
+        bwf,
+    })
 }
 
 /// Decode a WAV, BWF or RF64 file from disk.
@@ -452,6 +458,13 @@ mod tests {
         assert!((samples[2] + 1.0).abs() < 1e-6);
         assert!((samples[3] - 0.5).abs() < 1e-6);
         assert_eq!(file.bwf, None);
+    }
+
+    #[test]
+    fn the_fmt_chunk_reports_its_bit_depth() {
+        let file = parse(&wav(FORMAT_PCM, 1, 48_000, 24, &[0, 0, 0])).expect("decoded");
+
+        assert_eq!(file.bits_per_sample, Some(24));
     }
 
     #[test]

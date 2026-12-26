@@ -93,6 +93,49 @@ pub enum AudioError {
         /// The path that was scanned.
         path: String,
     },
+
+    /// A container this decoder recognises holds a stream it cannot read.
+    #[error("{format} stream is corrupt: {detail}")]
+    CorruptStream {
+        /// The container the file named.
+        format: &'static str,
+        /// What the decoder reported.
+        detail: String,
+    },
+
+    /// The container is supported but the codec inside it is not.
+    #[error("{format} stream carries an unsupported codec: {codec}")]
+    UnsupportedCodec {
+        /// The container the file named.
+        format: &'static str,
+        /// The codec or feature the decoder refused.
+        codec: String,
+    },
+
+    /// The file ends before the stream does.
+    #[error("{format} stream is truncated: {detail}")]
+    TruncatedStream {
+        /// The container the file named.
+        format: &'static str,
+        /// What the decoder reported.
+        detail: String,
+    },
+
+    /// The header and the extension name different containers.
+    #[error("file header names {magic} but the extension is .{extension}")]
+    FormatMismatch {
+        /// The container the header named.
+        magic: &'static str,
+        /// The extension, without the dot.
+        extension: String,
+    },
+
+    /// Neither the header nor the extension names a container this decoder implements.
+    #[error("unrecognised audio container: first bytes {magic:02x?}")]
+    UnknownContainer {
+        /// The first bytes of the file, up to four.
+        magic: Vec<u8>,
+    },
 }
 
 #[cfg(test)]
@@ -156,5 +199,70 @@ mod tests {
         };
 
         assert_eq!(error.to_string(), "not a directory: takes/notes.txt");
+    }
+
+    #[test]
+    fn a_corrupt_stream_names_the_container_and_the_reason() {
+        let error = AudioError::CorruptStream {
+            format: "FLAC",
+            detail: "malformed frame header".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "FLAC stream is corrupt: malformed frame header"
+        );
+    }
+
+    #[test]
+    fn an_unsupported_codec_names_the_container_and_the_codec() {
+        let error = AudioError::UnsupportedCodec {
+            format: "OGG Vorbis",
+            codec: "core (codec): unsupported audio codec".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "OGG Vorbis stream carries an unsupported codec: \
+             core (codec): unsupported audio codec"
+        );
+    }
+
+    #[test]
+    fn a_truncated_stream_names_the_container_and_the_reason() {
+        let error = AudioError::TruncatedStream {
+            format: "MP3",
+            detail: "unexpected end of stream".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "MP3 stream is truncated: unexpected end of stream"
+        );
+    }
+
+    #[test]
+    fn a_format_mismatch_names_both_containers() {
+        let error = AudioError::FormatMismatch {
+            magic: "WAVE",
+            extension: "flac".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "file header names WAVE but the extension is .flac"
+        );
+    }
+
+    #[test]
+    fn an_unknown_container_reports_the_first_bytes_in_hex() {
+        let error = AudioError::UnknownContainer {
+            magic: b"junk".to_vec(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "unrecognised audio container: first bytes [6a, 75, 6e, 6b]"
+        );
     }
 }

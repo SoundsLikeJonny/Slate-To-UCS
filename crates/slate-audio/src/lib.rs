@@ -1,8 +1,9 @@
-//! Audio discovery, WAV, BWF and RF64 decoding, and resampling for the transcription path.
+//! Audio discovery, container decoding, and resampling for the transcription path.
 //!
 //! Every file the review queue accepts passes through here before transcription: the folder
 //! is walked for audio, the container is decoded, the channels are averaged, and the result
-//! is resampled to the 16 kHz mono that Whisper expects.
+//! is resampled to the 16 kHz mono that Whisper expects. WAVE, BWF and RF64 are decoded here;
+//! FLAC, MP3, OGG Vorbis and ADTS AAC go through `symphonia` behind [`decode`].
 //!
 //! ```
 //! use slate_audio::{AudioBuffer, TRANSCRIPTION_RATE};
@@ -19,6 +20,7 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod buffer;
+mod decode;
 mod error;
 mod process;
 mod resample;
@@ -26,6 +28,7 @@ mod scan;
 mod wav;
 
 pub use buffer::AudioBuffer;
+pub use decode::{decode, decode_path, detect, AudioFormat, DecodedFile, SourceInfo};
 pub use error::AudioError;
 pub use process::Cancellable;
 pub use resample::{output_len, resample_channel};
