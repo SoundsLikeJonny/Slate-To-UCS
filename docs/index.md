@@ -16,6 +16,8 @@ the only loaded model.
 | [TASKS.md](TASKS.md) | the 100-task work queue agents execute, with dependencies, roles and acceptance |
 | [CODE_STYLE.md](CODE_STYLE.md) | naming, comments and formatting per language |
 | [TESTING.md](TESTING.md) | what must be tested, with which tool, to which coverage floor |
+| [../MODEL_CARD.md](../MODEL_CARD.md) | the speech-to-text artefacts we ship: pins, licences, limits |
+| [../DATA_CARD.md](../DATA_CARD.md) | the classifier we consume: held-out set, published accuracy, licences |
 | [../SECURITY.md](../SECURITY.md) | reporting, threat model, verifying a download |
 | [../AGENTS.md](../AGENTS.md) | the hard rules, for contributors and agents |
 
