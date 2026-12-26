@@ -25,6 +25,10 @@ Fix the three failures the second CI run reported on the plan branch.
   for a dot-prefixed name, so `.hidden.wav` and `.cache/` were scanned. The Windows branch now
   checks the leading dot as well as the attributes, and `a_leading_dot_is_hidden_on_every_platform`
   covers the predicate directly so the divergence is caught on Linux too.
+- `cmd::doctor::tests::the_whisper_lines_name_an_accelerated_build_when_one_is_found` failed on
+  Windows: it compared against a hardcoded `/opt/whisper/whisper-cli-metal`, but the line is built
+  with `Path::join`, which yields a backslash separator there. The expectation is now built with
+  `Path::join` too, so it matches on every platform.
 
 - `slate-audio` scanned directories in `read_dir` order through a LIFO stack, so which of two
   paths was reported as the symlink loop depended on the filesystem. The walk now sorts each

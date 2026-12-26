@@ -191,8 +191,13 @@ mod tests {
 
         assert_eq!(
             whisper,
-            "metal build at /opt/whisper/whisper-cli-metal \
-             (an accelerated build was found beside the configured binary)"
+            format!(
+                "metal build at {} \
+                 (an accelerated build was found beside the configured binary)",
+                Path::new("/opt/whisper")
+                    .join("whisper-cli-metal")
+                    .display()
+            )
         );
         assert_eq!(backend, "auto (SLATE_WHISPER_BACKEND)");
     }
