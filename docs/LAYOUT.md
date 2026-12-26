@@ -113,6 +113,7 @@ slate-cli ──▶ slate-engine ──▶ (HTTP)  ttucs serve
 | `src/vad/energy.rs` | lib | 2 | Adaptive energy threshold with hysteresis. Used when ONNX is unavailable, and as a cross-check. |
 | `src/segment.rs` | lib | 2 | Turns speech regions into candidate slates, scoring by position in the take (head and tail first), duration, and speech density. Returns ranked `SlateRegion { start, end, score }`. |
 | `src/error.rs` | lib | 1 | `AudioError` with a variant per failure a user can act on: unsupported format, truncated file, RF64 without `ds64`, decode failure at offset. |
+| `src/scan.rs` | lib | 1 | Recursive audio discovery: extension and magic-byte filter, depth cap, hidden and system skip, symlink policy, unreadable-directory reporting, sorted `ScanReport`. |
 | `tests/fixtures.rs` | lib | 1 | Round-trips every file in `fixtures/audio/` and asserts duration and sample rate. |
 | `tests/rf64.rs` | lib | 1 | Asserts a >4 GB RF64 header parses without reading the payload. |
 

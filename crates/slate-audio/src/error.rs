@@ -86,6 +86,13 @@ pub enum AudioError {
     /// A resample target rate was zero.
     #[error("cannot resample to {0} Hz")]
     BadTargetRate(u32),
+
+    /// A scan root is missing or is not a directory.
+    #[error("not a directory: {path}")]
+    NotADirectory {
+        /// The path that was scanned.
+        path: String,
+    },
 }
 
 #[cfg(test)]
@@ -140,5 +147,14 @@ mod tests {
             error.to_string(),
             "unsupported bit depth 12 for format tag 0x0001"
         );
+    }
+
+    #[test]
+    fn a_scan_root_that_is_not_a_directory_names_the_path() {
+        let error = AudioError::NotADirectory {
+            path: "takes/notes.txt".into(),
+        };
+
+        assert_eq!(error.to_string(), "not a directory: takes/notes.txt");
     }
 }

@@ -1,8 +1,8 @@
-//! WAV, BWF and RF64 decoding plus resampling for the transcription path.
+//! Audio discovery, WAV, BWF and RF64 decoding, and resampling for the transcription path.
 //!
-//! Every file the review queue accepts passes through here before transcription: the
-//! container is decoded, the channels are averaged, and the result is resampled to the
-//! 16 kHz mono that Whisper expects.
+//! Every file the review queue accepts passes through here before transcription: the folder
+//! is walked for audio, the container is decoded, the channels are averaged, and the result
+//! is resampled to the 16 kHz mono that Whisper expects.
 //!
 //! ```
 //! use slate_audio::{AudioBuffer, TRANSCRIPTION_RATE};
@@ -22,12 +22,17 @@ mod buffer;
 mod error;
 mod process;
 mod resample;
+mod scan;
 mod wav;
 
 pub use buffer::AudioBuffer;
 pub use error::AudioError;
 pub use process::Cancellable;
 pub use resample::{output_len, resample_channel};
+pub use scan::{
+    has_audio_magic, scan, ScanOptions, ScanReport, SkipReason, SkippedEntry, UnreadableDirectory,
+    AUDIO_EXTENSIONS, DEFAULT_MAX_DEPTH,
+};
 pub use wav::{decode_file, encode_pcm16, parse, write_pcm16, BwfMetadata, WavFile};
 
 /// The rate Whisper models are trained on, and the only rate the transcriber accepts.
