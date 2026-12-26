@@ -5,8 +5,10 @@
 //! is walked for audio, the container is decoded, the channels are folded to mono under a
 //! named [`DownmixPolicy`], and the result is resampled to the 16 kHz mono that Whisper
 //! expects. WAVE, BWF, RF64 and polywav are decoded here; FLAC, MP3, OGG Vorbis and ADTS AAC
-//! go through `symphonia` behind [`decode`]. [`segment`] then cuts the take into candidate
-//! slates and ranks them, reading frame probabilities from a [`VoiceDetector`].
+//! go through `symphonia` behind [`decode`]. A container none of them reads is refused with a
+//! message naming what is supported; the `ffmpeg-sidecar` feature, off by default, adds an
+//! optional ffmpeg fallback that is never required. [`segment`] then cuts the take into
+//! candidate slates and ranks them, reading frame probabilities from a [`VoiceDetector`].
 //!
 //! ```
 //! use slate_audio::{AudioBuffer, TRANSCRIPTION_RATE};
@@ -25,6 +27,8 @@
 mod buffer;
 mod decode;
 mod error;
+#[cfg(feature = "ffmpeg-sidecar")]
+mod ffmpeg;
 mod layout;
 mod process;
 mod resample;
@@ -36,6 +40,11 @@ mod wav;
 pub use buffer::AudioBuffer;
 pub use decode::{decode, decode_path, detect, AudioFormat, DecodedFile, SourceInfo};
 pub use error::AudioError;
+#[cfg(feature = "ffmpeg-sidecar")]
+pub use ffmpeg::{
+    decode_path_with_fallback, decode_with_fallback, CommandRunner, FfmpegFallback, SystemRunner,
+    FFMPEG_BINARY, FFMPEG_ENV,
+};
 pub use layout::{ChannelLayout, DownmixPolicy};
 pub use process::Cancellable;
 pub use resample::{output_len, resample_channel};

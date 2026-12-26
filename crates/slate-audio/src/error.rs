@@ -194,12 +194,48 @@ pub enum AudioError {
         extension: String,
     },
 
-    /// Neither the header nor the extension names a container this decoder implements.
-    #[error("unrecognised audio container: first bytes {magic:02x?}")]
+    /// Neither the header nor the extension names a container this build decodes.
+    #[error("{}", unknown_container_message(.magic, .extension, .supported))]
     UnknownContainer {
         /// The first bytes of the file, up to four.
         magic: Vec<u8>,
+        /// The extension the file carried, when it had one.
+        extension: Option<String>,
+        /// The containers this build decodes.
+        supported: String,
     },
+
+    /// The ffmpeg fallback is enabled but its binary could not be started.
+    #[cfg(feature = "ffmpeg-sidecar")]
+    #[error("cannot run {binary}: {detail}; install ffmpeg or set {setting}")]
+    FfmpegUnavailable {
+        /// The binary that was run.
+        binary: String,
+        /// The environment variable that names the binary.
+        setting: &'static str,
+        /// What the operating system reported.
+        detail: String,
+    },
+
+    /// ffmpeg ran but did not produce a decodable stream.
+    #[cfg(feature = "ffmpeg-sidecar")]
+    #[error("ffmpeg could not convert the file: {detail}")]
+    FfmpegFailed {
+        /// What ffmpeg reported.
+        detail: String,
+    },
+}
+
+/// The message for a container neither the header nor the extension named.
+fn unknown_container_message(magic: &[u8], extension: &Option<String>, supported: &str) -> String {
+    let named = match extension {
+        Some(extension) => format!(" with extension .{extension}"),
+        None => String::new(),
+    };
+    format!(
+        "unrecognised audio container{named}: first bytes {magic:02x?}; \
+         supported containers are {supported}"
+    )
 }
 
 #[cfg(test)]
@@ -410,11 +446,59 @@ mod tests {
     fn an_unknown_container_reports_the_first_bytes_in_hex() {
         let error = AudioError::UnknownContainer {
             magic: b"junk".to_vec(),
+            extension: None,
+            supported: "WAVE and FLAC".into(),
         };
 
         assert_eq!(
             error.to_string(),
-            "unrecognised audio container: first bytes [6a, 75, 6e, 6b]"
+            "unrecognised audio container: first bytes [6a, 75, 6e, 6b]; \
+             supported containers are WAVE and FLAC"
+        );
+    }
+
+    #[test]
+    fn an_unknown_container_names_the_extension_it_carried() {
+        let error = AudioError::UnknownContainer {
+            magic: b"junk".to_vec(),
+            extension: Some("m4a".into()),
+            supported: "WAVE and FLAC".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "unrecognised audio container with extension .m4a: first bytes [6a, 75, 6e, 6b]; \
+             supported containers are WAVE and FLAC"
+        );
+    }
+
+    #[cfg(feature = "ffmpeg-sidecar")]
+    #[test]
+    fn a_missing_ffmpeg_names_the_binary_and_the_setting() {
+        let error = AudioError::FfmpegUnavailable {
+            binary: "ffmpeg".into(),
+            setting: "SLATE_FFMPEG",
+            detail: "No such file or directory (os error 2)".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "cannot run ffmpeg: No such file or directory (os error 2); \
+             install ffmpeg or set SLATE_FFMPEG"
+        );
+    }
+
+    #[cfg(feature = "ffmpeg-sidecar")]
+    #[test]
+    fn a_failed_conversion_names_what_ffmpeg_reported() {
+        let error = AudioError::FfmpegFailed {
+            detail: "ffmpeg exited with exit status: 1: Invalid data found".into(),
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "ffmpeg could not convert the file: \
+             ffmpeg exited with exit status: 1: Invalid data found"
         );
     }
 }

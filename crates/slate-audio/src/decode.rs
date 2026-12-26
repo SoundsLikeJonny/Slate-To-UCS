@@ -189,7 +189,33 @@ pub fn detect(header: &[u8], extension: Option<&str>) -> Result<AudioFormat, Aud
         (None, Some(named)) => Ok(named),
         (None, None) => Err(AudioError::UnknownContainer {
             magic: header.iter().take(4).copied().collect(),
+            extension: extension.map(str::to_string),
+            supported: supported_containers(),
         }),
+    }
+}
+
+/// The containers this build decodes, as an error message lists them.
+pub(crate) fn supported_containers() -> String {
+    #[cfg(feature = "ffmpeg-sidecar")]
+    let extra = ["any container ffmpeg can read"];
+    #[cfg(not(feature = "ffmpeg-sidecar"))]
+    let extra: [&str; 0] = [];
+
+    let mut names: Vec<&str> = AudioFormat::ALL
+        .iter()
+        .map(|format| format.as_str())
+        .collect();
+    names.extend(extra);
+    join_names(&names)
+}
+
+/// Join names the way a sentence lists them.
+fn join_names(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, [])) => (*last).to_string(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
     }
 }
 
@@ -552,7 +578,11 @@ mod tests {
         let error = detect(b"junkjunk", Some("txt")).expect_err("unknown");
 
         assert!(
-            matches!(&error, AudioError::UnknownContainer { magic } if magic == b"junk"),
+            matches!(
+                &error,
+                AudioError::UnknownContainer { magic, extension, .. }
+                    if magic == b"junk" && extension.as_deref() == Some("txt")
+            ),
             "got {error:?}"
         );
     }
@@ -562,8 +592,92 @@ mod tests {
         let error = detect(b"ab", None).expect_err("unknown");
 
         assert!(
-            matches!(&error, AudioError::UnknownContainer { magic } if magic == b"ab"),
+            matches!(
+                &error,
+                AudioError::UnknownContainer { magic, extension, .. }
+                    if magic == b"ab" && extension.is_none()
+            ),
             "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn an_unknown_container_says_what_is_supported() {
+        let error = detect(b"junk", Some("m4a")).expect_err("unknown");
+
+        assert!(
+            matches!(
+                &error,
+                AudioError::UnknownContainer { supported, .. }
+                    if supported.contains("WAVE") && supported.contains("AAC")
+            ),
+            "got {error:?}"
+        );
+        assert!(
+            error.to_string().contains("supported containers are"),
+            "got {error}"
+        );
+    }
+
+    #[test]
+    fn the_supported_list_names_every_decoded_container() {
+        let supported = supported_containers();
+
+        for format in AudioFormat::ALL {
+            assert!(
+                supported.contains(format.as_str()),
+                "{supported} omits {}",
+                format.as_str()
+            );
+        }
+    }
+
+    #[cfg(feature = "ffmpeg-sidecar")]
+    #[test]
+    fn the_supported_list_names_the_ffmpeg_fallback() {
+        assert!(
+            supported_containers().ends_with("and any container ffmpeg can read"),
+            "got {}",
+            supported_containers()
+        );
+    }
+
+    #[cfg(not(feature = "ffmpeg-sidecar"))]
+    #[test]
+    fn the_supported_list_stops_at_the_built_in_containers() {
+        assert_eq!(
+            supported_containers(),
+            "WAVE, FLAC, MP3, OGG Vorbis and AAC"
+        );
+    }
+
+    #[test]
+    fn an_empty_name_list_joins_to_nothing() {
+        assert_eq!(join_names(&[]), "");
+    }
+
+    #[test]
+    fn a_single_name_is_not_prefixed_with_and() {
+        assert_eq!(join_names(&["WAVE"]), "WAVE");
+    }
+
+    #[test]
+    fn several_names_are_joined_with_commas_and_a_final_and() {
+        assert_eq!(join_names(&["WAVE", "FLAC", "MP3"]), "WAVE, FLAC and MP3");
+    }
+
+    #[cfg(not(feature = "ffmpeg-sidecar"))]
+    #[test]
+    fn the_ffmpeg_fallback_is_off_by_default() {
+        let manifest = include_str!("../Cargo.toml");
+
+        assert!(
+            manifest.contains("default = []"),
+            "the default feature set is not empty"
+        );
+        assert!(
+            manifest.contains("ffmpeg-sidecar = []"),
+            "the feature is not declared"
         );
     }
 
