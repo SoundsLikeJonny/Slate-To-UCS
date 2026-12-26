@@ -19,7 +19,8 @@ use symphonia::core::meta::MetadataOptions;
 
 use crate::buffer::AudioBuffer;
 use crate::error::AudioError;
-use crate::wav::{self, BwfMetadata};
+use crate::layout::ChannelLayout;
+use crate::wav::{self, BwfMetadata, TakeInfo};
 
 /// A container this crate can decode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -130,6 +131,8 @@ pub struct SourceInfo {
     pub sample_rate: u32,
     /// The channel count.
     pub channels: u16,
+    /// The channel arrangement, named where the container declares one.
+    pub layout: ChannelLayout,
     /// The container width in bits, when the decoder reports one.
     pub bits_per_sample: Option<u32>,
     /// The duration in seconds, measured from the decoded frames.
@@ -138,11 +141,17 @@ pub struct SourceInfo {
 
 impl SourceInfo {
     /// Describe a decoded buffer.
-    fn from_buffer(format: AudioFormat, audio: &AudioBuffer, bits_per_sample: Option<u32>) -> Self {
+    fn from_buffer(
+        format: AudioFormat,
+        audio: &AudioBuffer,
+        bits_per_sample: Option<u32>,
+        layout: ChannelLayout,
+    ) -> Self {
         Self {
             format,
             sample_rate: audio.sample_rate(),
             channels: audio.channels(),
+            layout,
             bits_per_sample,
             duration_seconds: audio.duration_seconds(),
         }
@@ -158,6 +167,8 @@ pub struct DecodedFile {
     pub source: SourceInfo,
     /// The `bext` fields, which only a WAVE file carries.
     pub bwf: Option<BwfMetadata>,
+    /// One entry per take, which only a polywav or an iXML take list produces.
+    pub takes: Vec<TakeInfo>,
 }
 
 /// Decide which container a file holds from its header and, failing that, its extension.
@@ -195,20 +206,31 @@ pub fn decode(bytes: &[u8], extension: Option<&str>) -> Result<DecodedFile, Audi
     let format = detect(bytes, extension)?;
     if format == AudioFormat::Wav {
         let file = wav::parse(bytes)?;
-        let source =
-            SourceInfo::from_buffer(format, &file.audio, file.bits_per_sample.map(u32::from));
+        let source = SourceInfo::from_buffer(
+            format,
+            &file.audio,
+            file.bits_per_sample.map(u32::from),
+            file.layout,
+        );
         return Ok(DecodedFile {
             audio: file.audio,
             source,
             bwf: file.bwf,
+            takes: file.takes,
         });
     }
     let (audio, bits_per_sample) = decode_symphonia(bytes, format)?;
-    let source = SourceInfo::from_buffer(format, &audio, bits_per_sample);
+    let source = SourceInfo::from_buffer(
+        format,
+        &audio,
+        bits_per_sample,
+        ChannelLayout::from_channels(audio.channels()),
+    );
     Ok(DecodedFile {
         audio,
         source,
         bwf: None,
+        takes: Vec::new(),
     })
 }
 
@@ -786,11 +808,17 @@ mod tests {
     fn source_info_follows_the_buffer() {
         let audio = AudioBuffer::new(48_000, 2, vec![0.0; 48_000]).expect("buffer");
 
-        let info = SourceInfo::from_buffer(AudioFormat::Wav, &audio, Some(24));
+        let info = SourceInfo::from_buffer(
+            AudioFormat::Wav,
+            &audio,
+            Some(24),
+            ChannelLayout::from_channels(audio.channels()),
+        );
 
         assert_eq!(info.format, AudioFormat::Wav);
         assert_eq!(info.sample_rate, 48_000);
         assert_eq!(info.channels, 2);
+        assert_eq!(info.layout, ChannelLayout::Stereo);
         assert_eq!(info.bits_per_sample, Some(24));
         assert!((info.duration_seconds - 0.5).abs() < 1e-12);
     }

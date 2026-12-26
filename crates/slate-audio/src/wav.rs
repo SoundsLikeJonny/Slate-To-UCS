@@ -1,14 +1,16 @@
-//! RIFF/WAVE, BWF and RF64 decoding.
+//! RIFF/WAVE, BWF, RF64 and polywav decoding.
 //!
-//! Field recorders write three shapes this module has to accept: plain WAVE, Broadcast Wave
+//! Field recorders write four shapes this module has to accept: plain WAVE, Broadcast Wave
 //! with a `bext` chunk carrying the slate description and a sample-accurate time reference,
-//! and RF64 for anything past 4 GB. The chunk walker is shared, so a file that mixes them
-//! (an RF64 BWF, which is what a 96 kHz 24-bit multitrack recorder produces) decodes too.
+//! RF64 for anything past 4 GB, and polywav, which splits a multitrack take across several
+//! `data` chunks and lists the takes in iXML. The chunk walker is shared, so a file that mixes
+//! them (an RF64 BWF, which is what a 96 kHz 24-bit multitrack recorder produces) decodes too.
 
 use std::path::Path;
 
 use crate::buffer::AudioBuffer;
 use crate::error::AudioError;
+use crate::layout::ChannelLayout;
 
 /// Format tag for integer PCM.
 const FORMAT_PCM: u16 = 0x0001;
@@ -49,6 +51,23 @@ impl BwfMetadata {
     }
 }
 
+/// One take inside a polywav or an iXML take list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TakeInfo {
+    /// The take's position in the file, from zero.
+    pub index: u16,
+    /// The take name from iXML, when the file carries one.
+    pub name: Option<String>,
+    /// The first channel the take occupies, from zero.
+    pub first_channel: u16,
+    /// How many channels the take occupies.
+    pub channels: u16,
+    /// The take's first frame within the file's timeline.
+    pub sample_offset: u64,
+    /// The take's length in frames.
+    pub sample_length: u64,
+}
+
 /// A decoded file: the samples plus whatever BWF metadata it carried.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WavFile {
@@ -58,16 +77,34 @@ pub struct WavFile {
     pub bits_per_sample: Option<u16>,
     /// The `bext` fields, when the file has a readable chunk.
     pub bwf: Option<BwfMetadata>,
+    /// The channel arrangement the `fmt ` chunk declares.
+    pub layout: ChannelLayout,
+    /// One entry per take, empty for a single-take file with no take list.
+    pub takes: Vec<TakeInfo>,
 }
 
-/// Decode a WAV, BWF or RF64 file from memory.
+impl WavFile {
+    /// Whether the file holds more than one take, which is what makes it a polywav.
+    #[must_use]
+    pub fn is_polywav(&self) -> bool {
+        self.takes.len() > 1
+    }
+}
+
+/// Decode a WAV, BWF, RF64 or polywav file from memory.
+///
+/// A file with more than one `data` chunk is a polywav: each chunk carries one take's channels,
+/// the channel count in `fmt ` is the total, and the takes are reported in [`WavFile::takes`].
+/// An iXML take list names those takes, and in a single-chunk file it defines them.
 ///
 /// # Errors
 ///
 /// Returns [`AudioError::NotRiff`] or [`AudioError::NotWave`] for a foreign container,
 /// [`AudioError::MissingChunk`] when `fmt ` or `data` is absent,
-/// [`AudioError::Truncated`] when a chunk overruns the file, and the format and shape
-/// variants of [`AudioError`] for a file this decoder cannot represent.
+/// [`AudioError::Truncated`] when a chunk overruns the file,
+/// [`AudioError::PolywavChannelMismatch`] when the `data` chunks cannot split the channel count
+/// into whole takes, and the format and shape variants of [`AudioError`] for a file this
+/// decoder cannot represent.
 pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
     let mut reader = Reader::new(bytes);
     let magic = reader.take_array::<4>("RIFF")?;
@@ -83,8 +120,9 @@ pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
     }
 
     let mut format: Option<Format> = None;
-    let mut data: Option<&[u8]> = None;
+    let mut data_chunks: Vec<&[u8]> = Vec::new();
     let mut bwf: Option<BwfMetadata> = None;
+    let mut ixml: Option<&[u8]> = None;
     let mut ds64: Option<Ds64> = None;
 
     while reader.remaining() >= 8 {
@@ -108,6 +146,11 @@ pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
                 bwf = Some(parse_bext(body));
                 continue;
             }
+            b"iXML" => {
+                let body = reader.chunk_body("iXML", size)?;
+                ixml = Some(body);
+                continue;
+            }
             b"data" => {
                 let effective = if is_rf64 && declared == u32::MAX {
                     ds64.map_or(0, |d| d.data_size)
@@ -116,7 +159,7 @@ pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
                 };
                 let body =
                     reader.chunk_body("data", usize::try_from(effective).unwrap_or(usize::MAX))?;
-                data = Some(body);
+                data_chunks.push(body);
                 continue;
             }
             _ => {
@@ -130,13 +173,25 @@ pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
         return Err(AudioError::Rf64WithoutDs64);
     }
     let format = format.ok_or(AudioError::MissingChunk("fmt "))?;
-    let data = data.ok_or(AudioError::MissingChunk("data"))?;
+    let Some(first) = data_chunks.first().copied() else {
+        return Err(AudioError::MissingChunk("data"));
+    };
 
-    let audio = format.decode(data)?;
+    let take_list = ixml.map(parse_ixml_takes).unwrap_or_default();
+    let (audio, takes) = if data_chunks.len() > 1 {
+        decode_polywav(&format, &data_chunks, &take_list)?
+    } else {
+        let audio = format.decode(first)?;
+        let takes = take_list_takes(&take_list, audio.frames());
+        (audio, takes)
+    };
+
     Ok(WavFile {
         audio,
         bits_per_sample: Some(format.bits),
         bwf,
+        layout: format.layout(),
+        takes,
     })
 }
 
@@ -181,6 +236,7 @@ struct Format {
     channels: u16,
     sample_rate: u32,
     bits: u16,
+    mask: Option<u32>,
 }
 
 impl Format {
@@ -204,6 +260,14 @@ impl Format {
         } else {
             declared
         };
+        // The channel mask sits between the bit depth and the sub-format, and a zero mask
+        // means the writer did not specify an arrangement rather than naming an empty one.
+        let mask = if declared == FORMAT_EXTENSIBLE && body.len() >= 24 {
+            let mask = u32::from_le_bytes([body[20], body[21], body[22], body[23]]);
+            (mask != 0).then_some(mask)
+        } else {
+            None
+        };
 
         if channels == 0 {
             return Err(AudioError::NoChannels);
@@ -216,7 +280,15 @@ impl Format {
             channels,
             sample_rate,
             bits,
+            mask,
         })
+    }
+
+    /// The arrangement the mask names, falling back to the one the channel count implies.
+    fn layout(&self) -> ChannelLayout {
+        self.mask
+            .and_then(ChannelLayout::from_mask)
+            .unwrap_or_else(|| ChannelLayout::from_channels(self.channels))
     }
 
     fn bytes_per_sample(&self) -> Result<usize, AudioError> {
@@ -232,12 +304,21 @@ impl Format {
     }
 
     fn decode(&self, data: &[u8]) -> Result<AudioBuffer, AudioError> {
+        self.decode_channels(data, self.channels)
+    }
+
+    /// Decode a chunk that carries `channels` of the file's channels, which is what one
+    /// `data` chunk of a polywav holds.
+    fn decode_channels(&self, data: &[u8], channels: u16) -> Result<AudioBuffer, AudioError> {
+        if channels == 0 {
+            return Err(AudioError::NoChannels);
+        }
         let width = self.bytes_per_sample()?;
-        let frame_bytes = width * usize::from(self.channels);
+        let frame_bytes = width * usize::from(channels);
         // A trailing partial frame is padding, not audio; dropping it keeps the buffer
         // rectangular without inventing samples.
         let frames = data.len() / frame_bytes;
-        let mut samples = Vec::with_capacity(frames * usize::from(self.channels));
+        let mut samples = Vec::with_capacity(frames * usize::from(channels));
 
         for frame in data.chunks_exact(frame_bytes).take(frames) {
             for sample in frame.chunks_exact(width) {
@@ -245,7 +326,7 @@ impl Format {
             }
         }
 
-        AudioBuffer::new(self.sample_rate, self.channels, samples)
+        AudioBuffer::new(self.sample_rate, channels, samples)
     }
 }
 
@@ -296,6 +377,127 @@ fn parse_bext(body: &[u8]) -> BwfMetadata {
             0
         },
     }
+}
+
+/// Decode a file whose channels are split across several `data` chunks.
+///
+/// Each chunk carries one take's channels, interleaved within the chunk. The chunks are
+/// decoded separately and re-interleaved into the file's full channel count; a chunk shorter
+/// than the others ends the file, so the result is as long as the shortest take.
+fn decode_polywav(
+    format: &Format,
+    chunks: &[&[u8]],
+    take_list: &[IxmlTake],
+) -> Result<(AudioBuffer, Vec<TakeInfo>), AudioError> {
+    let mismatch = || AudioError::PolywavChannelMismatch {
+        channels: format.channels,
+        data_chunks: chunks.len(),
+    };
+    let count = u16::try_from(chunks.len()).map_err(|_| mismatch())?;
+    if count == 0 || !format.channels.is_multiple_of(count) || format.channels / count == 0 {
+        return Err(mismatch());
+    }
+    let per_chunk = format.channels / count;
+    let decoded = chunks
+        .iter()
+        .map(|chunk| format.decode_channels(chunk, per_chunk))
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let frames = decoded.iter().map(AudioBuffer::frames).min().unwrap_or(0);
+    let stride = usize::from(per_chunk);
+    let mut samples = Vec::with_capacity(frames * usize::from(format.channels));
+    for frame in 0..frames {
+        for buffer in &decoded {
+            samples.extend_from_slice(&buffer.samples()[frame * stride..(frame + 1) * stride]);
+        }
+    }
+    let audio = AudioBuffer::new(format.sample_rate, format.channels, samples)?;
+
+    let takes = decoded
+        .iter()
+        .enumerate()
+        .map(|(position, buffer)| TakeInfo {
+            index: position as u16,
+            name: take_list.get(position).and_then(|take| take.name.clone()),
+            first_channel: position as u16 * per_chunk,
+            channels: per_chunk,
+            sample_offset: 0,
+            sample_length: buffer.frames() as u64,
+        })
+        .collect();
+    Ok((audio, takes))
+}
+
+/// Build takes from an iXML take list in a file with a single `data` chunk.
+///
+/// A take names one channel unless the file also splits its channels across several `data`
+/// chunks, and its sample range comes from `<START>` and `<END>` when the writer recorded them.
+fn take_list_takes(take_list: &[IxmlTake], frames: usize) -> Vec<TakeInfo> {
+    take_list
+        .iter()
+        .enumerate()
+        .map(|(position, take)| {
+            let first_channel = take
+                .channel_index
+                .map_or(position as u16, |index| index.saturating_sub(1));
+            let sample_offset = take.start.unwrap_or(0);
+            let sample_length = take
+                .end
+                .map_or(frames as u64, |end| end.saturating_sub(sample_offset));
+            TakeInfo {
+                index: position as u16,
+                name: take.name.clone(),
+                first_channel,
+                channels: 1,
+                sample_offset,
+                sample_length,
+            }
+        })
+        .collect()
+}
+
+/// One `<TAKE>` element from an iXML take list.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct IxmlTake {
+    name: Option<String>,
+    channel_index: Option<u16>,
+    start: Option<u64>,
+    end: Option<u64>,
+}
+
+/// Read the `<TAKE>` elements of an iXML chunk.
+///
+/// Only the take list is read, not general XML: a recorder writes a flat list of `<TAKE>`
+/// elements, and this crate carries no XML dependency for one chunk.
+fn parse_ixml_takes(body: &[u8]) -> Vec<IxmlTake> {
+    let text = String::from_utf8_lossy(body);
+    let mut takes = Vec::new();
+    let mut rest = text.as_ref();
+    while let Some(open) = rest.find("<TAKE>") {
+        let after = &rest[open + "<TAKE>".len()..];
+        let Some(close) = after.find("</TAKE>") else {
+            break;
+        };
+        let block = &after[..close];
+        takes.push(IxmlTake {
+            name: tag_text(block, "NAME").map(str::to_string),
+            channel_index: tag_text(block, "CHANNEL_INDEX").and_then(|value| value.parse().ok()),
+            start: tag_text(block, "START").and_then(|value| value.parse().ok()),
+            end: tag_text(block, "END").and_then(|value| value.parse().ok()),
+        });
+        rest = &after[close + "</TAKE>".len()..];
+    }
+    takes
+}
+
+/// The trimmed text of the first `<tag>` element in `block`.
+fn tag_text<'a>(block: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = block.find(&open)? + open.len();
+    let rest = &block[start..];
+    let end = rest.find(&close)?;
+    Some(rest[..end].trim())
 }
 
 /// A bounds-checked cursor over the file.
@@ -441,6 +643,215 @@ mod tests {
         body[330..338].copy_from_slice(b"09:41:00");
         body[338..346].copy_from_slice(&time_reference.to_le_bytes());
         body
+    }
+
+    /// A `fmt ` chunk body for integer PCM.
+    fn fmt_body(channels: u16, rate: u32, bits: u16) -> Vec<u8> {
+        let block_align = channels * bits / 8;
+        let mut fmt = Vec::new();
+        fmt.extend_from_slice(&FORMAT_PCM.to_le_bytes());
+        fmt.extend_from_slice(&channels.to_le_bytes());
+        fmt.extend_from_slice(&rate.to_le_bytes());
+        fmt.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+        fmt.extend_from_slice(&block_align.to_le_bytes());
+        fmt.extend_from_slice(&bits.to_le_bytes());
+        fmt
+    }
+
+    /// A `fmt ` chunk body for `WAVE_FORMAT_EXTENSIBLE` with a channel mask.
+    fn extensible_fmt_body(channels: u16, rate: u32, mask: u32) -> Vec<u8> {
+        let block_align = channels * 2;
+        let mut fmt = Vec::new();
+        fmt.extend_from_slice(&FORMAT_EXTENSIBLE.to_le_bytes());
+        fmt.extend_from_slice(&channels.to_le_bytes());
+        fmt.extend_from_slice(&rate.to_le_bytes());
+        fmt.extend_from_slice(&(rate * u32::from(block_align)).to_le_bytes());
+        fmt.extend_from_slice(&block_align.to_le_bytes());
+        fmt.extend_from_slice(&16_u16.to_le_bytes());
+        fmt.extend_from_slice(&22_u16.to_le_bytes());
+        fmt.extend_from_slice(&16_u16.to_le_bytes());
+        fmt.extend_from_slice(&mask.to_le_bytes());
+        fmt.extend_from_slice(&FORMAT_PCM.to_le_bytes());
+        fmt.extend_from_slice(&[0_u8; 14]);
+        fmt
+    }
+
+    #[test]
+    fn a_polywav_reports_one_take_per_data_chunk() {
+        let first = [0x00, 0x10, 0x00, 0x20, 0x00, 0x30, 0x00, 0x40].to_vec();
+        let second = [0x00, 0x50, 0x00, 0x60, 0x00, 0x70, 0xFF, 0x7F].to_vec();
+        let ixml = b"<BWFXML><TAKE_LIST><TAKE><NAME>Boom</NAME></TAKE>\
+                     <TAKE><NAME>Lav</NAME></TAKE></TAKE_LIST></BWFXML>";
+
+        let file = parse(&assemble(&[
+            (*b"fmt ", fmt_body(8, 48_000, 16)),
+            (*b"iXML", ixml.to_vec()),
+            (*b"data", first),
+            (*b"data", second),
+        ]))
+        .expect("decoded");
+
+        assert_eq!(file.audio.channels(), 8);
+        assert_eq!(file.audio.frames(), 1);
+        let samples = file.audio.samples();
+        assert!((samples[0] - 0.125).abs() < 1e-6);
+        assert!((samples[4] - 0.625).abs() < 1e-6);
+        assert!((samples[7] - 0.999_969_5).abs() < 1e-6);
+        assert_eq!(file.layout, ChannelLayout::Surround71);
+        assert!(file.is_polywav());
+        assert_eq!(file.takes.len(), 2);
+        assert_eq!(file.takes[0].index, 0);
+        assert_eq!(file.takes[0].name.as_deref(), Some("Boom"));
+        assert_eq!(file.takes[0].first_channel, 0);
+        assert_eq!(file.takes[0].channels, 4);
+        assert_eq!(file.takes[0].sample_offset, 0);
+        assert_eq!(file.takes[0].sample_length, 1);
+        assert_eq!(file.takes[1].index, 1);
+        assert_eq!(file.takes[1].name.as_deref(), Some("Lav"));
+        assert_eq!(file.takes[1].first_channel, 4);
+        assert_eq!(file.takes[1].channels, 4);
+    }
+
+    #[test]
+    fn a_polywav_without_an_ixml_take_list_reports_unnamed_takes() {
+        let file = parse(&assemble(&[
+            (*b"fmt ", fmt_body(8, 48_000, 16)),
+            (*b"data", vec![0; 8]),
+            (*b"data", vec![0; 8]),
+        ]))
+        .expect("decoded");
+
+        assert_eq!(file.takes.len(), 2);
+        assert!(file.takes.iter().all(|take| take.name.is_none()));
+    }
+
+    #[test]
+    fn a_polywav_is_as_long_as_its_shortest_take() {
+        let file = parse(&assemble(&[
+            (*b"fmt ", fmt_body(8, 48_000, 16)),
+            (*b"data", vec![0; 16]),
+            (*b"data", vec![0; 8]),
+        ]))
+        .expect("decoded");
+
+        assert_eq!(file.audio.frames(), 1);
+        assert_eq!(file.takes[0].sample_length, 2);
+        assert_eq!(file.takes[1].sample_length, 1);
+    }
+
+    #[test]
+    fn a_polywav_whose_chunks_do_not_split_evenly_is_rejected() {
+        let error = parse(&assemble(&[
+            (*b"fmt ", fmt_body(8, 48_000, 16)),
+            (*b"data", vec![0; 8]),
+            (*b"data", vec![0; 8]),
+            (*b"data", vec![0; 8]),
+        ]))
+        .expect_err("three chunks");
+
+        assert!(
+            matches!(
+                error,
+                AudioError::PolywavChannelMismatch {
+                    channels: 8,
+                    data_chunks: 3
+                }
+            ),
+            "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn an_ixml_take_list_names_takes_in_a_single_chunk_file() {
+        let ixml = b"<BWFXML><TAKE_LIST>\
+                     <TAKE><CHANNEL_INDEX>1</CHANNEL_INDEX><NAME>Boom</NAME>\
+                     <START>0</START><END>1</END></TAKE>\
+                     <TAKE><CHANNEL_INDEX>2</CHANNEL_INDEX><NAME>Lav</NAME></TAKE>\
+                     </TAKE_LIST></BWFXML>";
+
+        let file = parse(&assemble(&[
+            (*b"fmt ", fmt_body(2, 48_000, 16)),
+            (*b"iXML", ixml.to_vec()),
+            (*b"data", vec![0; 8]),
+        ]))
+        .expect("decoded");
+
+        assert_eq!(file.audio.frames(), 2);
+        assert!(file.is_polywav());
+        assert_eq!(file.takes.len(), 2);
+        assert_eq!(file.takes[0].name.as_deref(), Some("Boom"));
+        assert_eq!(file.takes[0].first_channel, 0);
+        assert_eq!(file.takes[0].sample_offset, 0);
+        assert_eq!(file.takes[0].sample_length, 1);
+        assert_eq!(file.takes[1].name.as_deref(), Some("Lav"));
+        assert_eq!(file.takes[1].first_channel, 1);
+        assert_eq!(file.takes[1].sample_length, 2);
+    }
+
+    #[test]
+    fn an_unterminated_take_element_is_ignored() {
+        let takes = parse_ixml_takes(b"<TAKE_LIST><TAKE><NAME>Boom</NAME>");
+
+        assert!(takes.is_empty());
+    }
+
+    #[test]
+    fn a_take_without_a_name_element_has_no_name() {
+        let takes = parse_ixml_takes(b"<TAKE><CHANNEL_INDEX>2</CHANNEL_INDEX></TAKE>");
+
+        assert_eq!(takes.len(), 1);
+        assert_eq!(takes[0].name, None);
+        assert_eq!(takes[0].channel_index, Some(2));
+    }
+
+    #[test]
+    fn a_tag_text_is_trimmed_and_absent_when_the_tag_is_missing() {
+        assert_eq!(tag_text("<NAME> Boom </NAME>", "NAME"), Some("Boom"));
+        assert_eq!(tag_text("<TAKE></TAKE>", "NAME"), None);
+        assert_eq!(tag_text("<NAME>Boom</NAME>", "FUNCTION"), None);
+    }
+
+    #[test]
+    fn a_channel_mask_names_the_layout() {
+        let file = parse(&assemble(&[
+            (*b"fmt ", extensible_fmt_body(6, 48_000, 0x3F)),
+            (*b"data", vec![0; 12]),
+        ]))
+        .expect("decoded");
+
+        assert_eq!(file.audio.channels(), 6);
+        assert_eq!(file.layout, ChannelLayout::Surround51);
+        assert_eq!(file.layout.name(), "5.1");
+    }
+
+    #[test]
+    fn a_channel_count_names_the_layout_when_no_mask_is_present() {
+        let file = parse(&assemble(&[
+            (*b"fmt ", fmt_body(8, 48_000, 16)),
+            (*b"data", vec![0; 16]),
+        ]))
+        .expect("decoded");
+
+        assert_eq!(file.layout, ChannelLayout::Surround71);
+        assert_eq!(file.layout.channels(), 8);
+    }
+
+    #[test]
+    fn a_single_take_file_is_not_a_polywav() {
+        let file = parse(&wav(FORMAT_PCM, 2, 48_000, 16, &[0; 4])).expect("decoded");
+
+        assert!(!file.is_polywav());
+        assert!(file.takes.is_empty());
+        assert_eq!(file.layout, ChannelLayout::Stereo);
+    }
+
+    #[test]
+    fn a_chunk_with_no_channels_is_rejected() {
+        let format = Format::parse(&fmt_body(2, 48_000, 16)).expect("format");
+
+        let error = format.decode_channels(&[], 0).expect_err("no channels");
+
+        assert!(matches!(error, AudioError::NoChannels));
     }
 
     #[test]

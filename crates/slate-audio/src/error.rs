@@ -87,6 +87,28 @@ pub enum AudioError {
     #[error("cannot resample to {0} Hz")]
     BadTargetRate(u32),
 
+    /// A downmix policy was asked to fold a channel count it does not describe.
+    #[error(
+        "cannot downmix {channels} channels with the {policy} policy, which covers {expected}"
+    )]
+    ChannelCountMismatch {
+        /// The policy that refused the buffer.
+        policy: &'static str,
+        /// The channel count the policy describes.
+        expected: u16,
+        /// The channel count the buffer carried.
+        channels: u16,
+    },
+
+    /// A polywav's data chunks do not divide its channel count into whole takes.
+    #[error("{data_chunks} data chunks cannot split {channels} channels into whole takes")]
+    PolywavChannelMismatch {
+        /// The channel count the `fmt ` chunk declared.
+        channels: u16,
+        /// The number of `data` chunks in the file.
+        data_chunks: usize,
+    },
+
     /// A scan root is missing or is not a directory.
     #[error("not a directory: {path}")]
     NotADirectory {
@@ -189,6 +211,33 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "unsupported bit depth 12 for format tag 0x0001"
+        );
+    }
+
+    #[test]
+    fn a_channel_count_mismatch_names_the_policy_and_both_counts() {
+        let error = AudioError::ChannelCountMismatch {
+            policy: "quad",
+            expected: 4,
+            channels: 6,
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "cannot downmix 6 channels with the quad policy, which covers 4"
+        );
+    }
+
+    #[test]
+    fn a_polywav_channel_mismatch_names_both_numbers() {
+        let error = AudioError::PolywavChannelMismatch {
+            channels: 8,
+            data_chunks: 3,
+        };
+
+        assert_eq!(
+            error.to_string(),
+            "3 data chunks cannot split 8 channels into whole takes"
         );
     }
 

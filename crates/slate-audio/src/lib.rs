@@ -1,9 +1,10 @@
 //! Audio discovery, container decoding, and resampling for the transcription path.
 //!
 //! Every file the review queue accepts passes through here before transcription: the folder
-//! is walked for audio, the container is decoded, the channels are averaged, and the result
-//! is resampled to the 16 kHz mono that Whisper expects. WAVE, BWF and RF64 are decoded here;
-//! FLAC, MP3, OGG Vorbis and ADTS AAC go through `symphonia` behind [`decode`].
+//! is walked for audio, the container is decoded, the channels are folded to mono under a
+//! named [`DownmixPolicy`], and the result is resampled to the 16 kHz mono that Whisper
+//! expects. WAVE, BWF, RF64 and polywav are decoded here; FLAC, MP3, OGG Vorbis and ADTS AAC
+//! go through `symphonia` behind [`decode`].
 //!
 //! ```
 //! use slate_audio::{AudioBuffer, TRANSCRIPTION_RATE};
@@ -22,6 +23,7 @@
 mod buffer;
 mod decode;
 mod error;
+mod layout;
 mod process;
 mod resample;
 mod scan;
@@ -30,13 +32,14 @@ mod wav;
 pub use buffer::AudioBuffer;
 pub use decode::{decode, decode_path, detect, AudioFormat, DecodedFile, SourceInfo};
 pub use error::AudioError;
+pub use layout::{ChannelLayout, DownmixPolicy};
 pub use process::Cancellable;
 pub use resample::{output_len, resample_channel};
 pub use scan::{
     has_audio_magic, scan, ScanOptions, ScanReport, SkipReason, SkippedEntry, UnreadableDirectory,
     AUDIO_EXTENSIONS, DEFAULT_MAX_DEPTH,
 };
-pub use wav::{decode_file, encode_pcm16, parse, write_pcm16, BwfMetadata, WavFile};
+pub use wav::{decode_file, encode_pcm16, parse, write_pcm16, BwfMetadata, TakeInfo, WavFile};
 
 /// The rate Whisper models are trained on, and the only rate the transcriber accepts.
 pub const TRANSCRIPTION_RATE: u32 = 16_000;
