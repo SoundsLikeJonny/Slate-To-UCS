@@ -91,7 +91,7 @@ NOT allowed:
 - One topic per paragraph; topic sentence at the START of the paragraph.
 - Maximum 6 sentences per paragraph.
 - May use descriptive statements and notes.
-- **Vary sentence length and construction (Rule 6.5).** Descriptive writing must stay readable. Three consecutive sentences on the same frame ("The teams must...", "The teams must...") is a rule violation, not a neutral style choice — and it is the standard signature of a machine rewrite. Mix constructions: a conditional, a vertical list, a short sentence after two longer ones.
+- **Vary sentence length and construction (Rule 6.5).** Descriptive writing must stay readable. Three consecutive sentences on the same frame ("The teams must…", "The teams must…") is a rule violation, not a neutral style choice — and it is the standard signature of a machine rewrite. Mix constructions: a conditional, a vertical list, a short sentence after two longer ones.
 
 ## Section 6: Procedural Writing
 
