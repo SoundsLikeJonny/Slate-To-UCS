@@ -13,6 +13,7 @@ the only loaded model.
 | [PLAN.md](PLAN.md) | how the product is built: architecture, CI/CD, packaging, code signing, phases, risks |
 | [LAYOUT.md](LAYOUT.md) | where every file goes and what it does |
 | [MILESTONES.md](MILESTONES.md) | what is being built in the next eight weeks, with exit criteria |
+| [TASKS.md](TASKS.md) | the 100-task work queue agents execute, with dependencies, roles and acceptance |
 | [CODE_STYLE.md](CODE_STYLE.md) | naming, comments and formatting per language |
 | [TESTING.md](TESTING.md) | what must be tested, with which tool, to which coverage floor |
 | [../SECURITY.md](../SECURITY.md) | reporting, threat model, verifying a download |

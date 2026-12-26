@@ -28,6 +28,7 @@ You are a sub-agent. The calling agent opened you in your own cmux pane with a f
 - Do the task in your prompt. Do not start the next task.
 - Report the result to the calling agent, then stop.
 - Edit only the paths named in your prompt.
+- Work from `docs/TASKS.md`: name the task ID in your report, and check that the diff maps to that task and that its acceptance evidence is in the PR.
 
 ## Checklist
 
