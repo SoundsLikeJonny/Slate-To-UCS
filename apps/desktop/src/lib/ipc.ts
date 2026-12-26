@@ -54,12 +54,13 @@ function describe(error: unknown): string {
 }
 
 /**
- * The kinds the shell's `CommandError` can carry.
+ * The kinds a rejected `invoke` can carry through to the UI.
  *
  * `CommandError::from(EngineError)` passes `EngineError::kind()` through unchanged, so every
- * kind `crates/slate-engine/src/error.rs` can produce belongs here. A kind missing from this
- * set reaches the UI as a transport failure, which reads as "could not reach the engine" for
- * a `schema_mismatch` or an `unauthorised` the engine answered.
+ * kind `crates/slate-engine/src/error.rs` can produce belongs here. The set is complete over
+ * {@link EngineErrorKind}, so a kind the shell does not raise today keeps its name instead of
+ * collapsing to transport. A collapse reads as "could not reach the engine" for a
+ * `schema_mismatch` or an `unauthorised` the engine answered.
  */
 const SHELL_KINDS: ReadonlySet<string> = new Set([
   "audio",
@@ -77,6 +78,10 @@ const SHELL_KINDS: ReadonlySet<string> = new Set([
   "endpoint_file",
   "status",
   "malformed",
+  "too_large",
+  "bad_request",
+  "not_found",
+  "schema",
 ]);
 
 /**

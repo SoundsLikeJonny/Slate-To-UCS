@@ -2,7 +2,7 @@
 name = "slate-desktop"
 version = "0.1.0"
 edition = "2021"
-rust-version = "1.89"
+rust-version = "1.94"
 license = "MIT"
 authors = ["Jon Evans"]
 repository = "https://github.com/SoundsLikeJonny/Slate-To-UCS"

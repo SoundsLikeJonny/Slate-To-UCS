@@ -153,6 +153,8 @@ fn read_fmt_body(path: &Path, chunk: &Chunk) -> Result<Vec<u8>, AudioError> {
     file.take(chunk.len as u64)
         .read_to_end(&mut body)
         .map_err(|source| io_error(path, source))?;
+    // A time-of-check to time-of-use guard: `read_header` stored the body length it read, so
+    // this branch holds only when the file shrank between the two opens.
     if body.len() < chunk.len {
         return Err(AudioError::Truncated {
             chunk: "fmt ",
@@ -606,6 +608,39 @@ mod tests {
                     chunk: "fmt ",
                     claimed: 1_000,
                     available: 24
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn read_fmt_body_reports_a_file_truncated_between_the_opens() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write(dir.path(), "take.wav", &wav_bytes(&fmt()));
+        let walk = read_header(&path).expect("header");
+        let chunk = walk
+            .chunks
+            .iter()
+            .find(|chunk| &chunk.id == b"fmt ")
+            .expect("fmt chunk")
+            .clone();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("open")
+            .set_len(20)
+            .expect("truncate");
+
+        let err = read_fmt_body(&path, &chunk).expect_err("truncated between the opens");
+
+        assert!(
+            matches!(
+                err,
+                AudioError::Truncated {
+                    chunk: "fmt ",
+                    claimed: 16,
+                    available: 0
                 }
             ),
             "got {err:?}"

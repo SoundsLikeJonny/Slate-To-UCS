@@ -1,7 +1,35 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { EngineError } from "./engine.ts";
+import { EngineError, type EngineErrorKind } from "./engine.ts";
 import { ipcFetch, isTauri } from "./ipc.ts";
+
+/**
+ * Every kind {@link EngineErrorKind} declares.
+ *
+ * `Record<EngineErrorKind, true>` makes `tsc --noEmit` fail until a new kind is listed here,
+ * so a kind added to `engine.ts` cannot reach the UI as a transport failure unnoticed.
+ */
+const ALL_KINDS: Record<EngineErrorKind, true> = {
+  transport: true,
+  not_installed: true,
+  startup_timeout: true,
+  warm_timeout: true,
+  unhealthy: true,
+  unauthorised: true,
+  schema_mismatch: true,
+  request_too_large: true,
+  endpoint_file: true,
+  malformed: true,
+  too_large: true,
+  bad_request: true,
+  not_found: true,
+  schema: true,
+  status: true,
+  audio: true,
+  probe_unsupported: true,
+  internal: true,
+  not_ready: true,
+};
 
 /** Install a stub bridge on the global the window would carry. */
 function bridge(invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>) {
@@ -213,6 +241,23 @@ describe("ipcFetch", () => {
     expect((error as EngineError).kind).toBe(kind);
     expect((error as EngineError).message).toBe(`the engine reported ${kind}`);
   });
+
+  it.each(Object.keys(ALL_KINDS) as EngineErrorKind[])(
+    "keeps the %s kind every engine error kind declares",
+    async (kind) => {
+      bridge(async () => {
+        throw { kind, message: `the shell reported ${kind}` };
+      });
+
+      const error = await ipcFetch("http://ipc.invalid/predict", {
+        method: "POST",
+        body: JSON.stringify({ texts: ["a door"] }),
+      }).catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(EngineError);
+      expect((error as EngineError).kind).toBe(kind);
+    },
+  );
 
   it("answers 400 when the scan body has no root", async () => {
     const invoke = vi.fn(async () => ({}));
