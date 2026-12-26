@@ -45,7 +45,7 @@ recordist can point at a folder and get UCS-named files back safely.
 | ID | Task | Deps | Role | Acceptance / verification | Status |
 |---|---|---|---|---|---|
 | T001 | **Add `plan-check` xtask** — parse this file; assert 100 unique sequential IDs, every dependency exists and is earlier, every role exists in `.agents/agents/`, every row has acceptance and a checkbox; wire into `just check` and the CI docs job. | — | implementer | `cargo xtask plan-check` exits 0 on this file and fails on fixtures with a duplicate ID, forward dependency, unknown role or missing acceptance; `cargo test -p xtask` passes. | [x] |
-| T002 | **PR and issue templates** — add `.github/pull_request_template.md` and issue templates requiring the task ID, evidence commands and results, unchecked items, changelog impact and contract impact; issues ask for version, OS, `/health` and offline state and never a transcript. | — | implementer | Templates exist and match `docs/LAYOUT.md`; a PR without a task ID or evidence is visibly incomplete; `cargo xtask docs-check` passes. | [ ] |
+| T002 | **PR and issue templates** — add `.github/pull_request_template.md` and issue templates requiring the task ID, evidence commands and results, unchecked items, changelog impact and contract impact; issues ask for version, OS, `/health` and offline state and never a transcript. | — | implementer | Templates exist and match `docs/LAYOUT.md`; a PR without a task ID or evidence is visibly incomplete; `cargo xtask docs-check` passes. | [x] |
 | T003 | **Refresh AGENTS.md §11 and MILESTONES tracking** — replace the stale "not yet created" state with the real tree (desktop, audio, tagger, shell, partial REAPER, packaging) and update milestone status tables. | — | implementer | §11 names only existing paths; `cargo xtask docs-check` passes; no stale claims remain. | [ ] |
 | T004 | **Contract drift gate** `[ttucs]` — generate or verify TS and Rust types against `packages/contract/openapi.yaml`, add a drift check to `just check` and CI, and open a `ttucs` PR if `docs/serve-api.md` must move with it. | — | implementer | `cargo xtask contract-check` fails on a deliberate edit to `openapi.yaml`; CI runs it; `cargo test --workspace` passes. | [ ] |
 | T005 | **Changelog fragment assembler and PR gate** — wire the fragment reader into `cargo xtask changelog --release`, add a CI check requiring a fragment for PRs touching `crates/`, `apps/`, `packages/contract/` or `tools/` unless labelled `skip-changelog`. | — | implementer | Unit tests cover assembly order, fragment deletion and compare links; CI fails a PR without a fragment; `cargo xtask changelog --check` passes. | [ ] |
@@ -180,7 +180,8 @@ has run and the PR is open. Format:
 - T0xx — blocked — <owner decision or external dependency> — <what is needed>
 ```
 
-- T001 — done — `cargo xtask plan-check` exit 0 — PR #NN
+- T001 — done — `cargo xtask plan-check` exit 0, `cargo test -p xtask` 101 passed — commit `c730b14` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
+- T001 — blocked — push and PR need a GitHub credential — set `GITHUB_TOKEN` or run `gh auth login`
 
 ## Owner decisions and external work
 
