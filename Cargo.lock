@@ -668,6 +668,8 @@ dependencies = [
 name = "slate-shell"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "slate-audio",
  "slate-engine",
  "tempfile",
  "thiserror",

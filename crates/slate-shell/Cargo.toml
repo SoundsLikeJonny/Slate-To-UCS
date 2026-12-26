@@ -10,6 +10,8 @@ publish.workspace = true
 description = "Desktop shell logic: single-instance guard and sidecar supervision"
 
 [dependencies]
+serde = { workspace = true }
+slate-audio = { path = "../slate-audio" }
 slate-engine = { path = "../slate-engine" }
 thiserror.workspace = true
 

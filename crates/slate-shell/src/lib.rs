@@ -22,8 +22,12 @@
 #![deny(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod error;
 mod instance;
+mod scan;
 mod sidecar;
 
+pub use error::ShellError;
 pub use instance::InstanceGuard;
+pub use scan::{scan_folder, ScanReply, ScannedFile, SkippedPath, UnreadablePath};
 pub use sidecar::{default_root, default_timeouts, Sidecar, OFFLINE_ENV};
