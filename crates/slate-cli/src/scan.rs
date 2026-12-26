@@ -748,7 +748,6 @@ mod tests {
         )
     }
 
-    #[cfg(unix)]
     fn missing_whisper(scratch: &Path) -> Transcriber {
         Transcriber::new(
             crate::whisper::WhisperConfig {

@@ -30,6 +30,7 @@ fn write_wav(path: &Path, frames: usize) {
 /// The bytes are written by a child `sh`, not by this process: a write descriptor held here
 /// would be inherited by any fork another test thread makes, and `execve` then fails with
 /// `ETXTBSY` on the script it is about to run.
+#[cfg(unix)]
 fn fake_whisper(directory: &Path, body: &str) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
 
@@ -62,6 +63,7 @@ const OUTPUT_BASE: &str = "base=''\n\
      done\n";
 
 /// A whisper that writes [`TRANSCRIPT`] where it was told to.
+#[cfg(unix)]
 fn working_whisper(directory: &Path) -> PathBuf {
     let write = format!(
         "printf '%s' '{{\"transcription\":[{{\"offsets\":{{\"from\":0,\"to\":900}},\
@@ -71,6 +73,7 @@ fn working_whisper(directory: &Path) -> PathBuf {
 }
 
 /// A whisper that fails, so a resumed run that re-transcribes anything exits three.
+#[cfg(unix)]
 fn broken_whisper(directory: &Path) -> PathBuf {
     fake_whisper(directory, "exit 3")
 }
@@ -203,12 +206,14 @@ fn slate(args: &[&str], home: &Path, whisper: &Path) -> Output {
 }
 
 /// A folder with two takes and a working whisper.
+#[cfg(unix)]
 fn fixture(directory: &Path) -> PathBuf {
     write_wav(&directory.join("take-01.wav"), 1_600);
     write_wav(&directory.join("take-02.wav"), 3_200);
     working_whisper(directory)
 }
 
+#[cfg(unix)]
 #[test]
 fn a_fixture_folder_produces_predictions() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -255,6 +260,7 @@ fn a_fixture_folder_produces_predictions() {
         .ends_with("take-01.wav"));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_csv_has_a_header_and_a_row_per_file() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -280,6 +286,7 @@ fn the_csv_has_a_header_and_a_row_per_file() {
     assert!(text.contains("DOORCreak_Door Creak_NONE_NONE.wav"));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_plan_is_written_to_the_output_file_and_resumed() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -339,6 +346,7 @@ fn the_plan_is_written_to_the_output_file_and_resumed() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_file_exits_three_and_keeps_the_other_rows() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -370,6 +378,7 @@ fn a_failed_file_exits_three_and_keeps_the_other_rows() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_missing_directory_exits_one() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -390,6 +399,7 @@ fn a_missing_directory_exits_one() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn a_missing_engine_exits_two() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -410,6 +420,7 @@ fn a_missing_engine_exits_two() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn json_and_csv_together_exit_one() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -430,6 +441,7 @@ fn json_and_csv_together_exit_one() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+#[cfg(unix)]
 #[test]
 fn resume_without_an_output_exits_one() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -445,6 +457,7 @@ fn resume_without_an_output_exits_one() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+#[cfg(unix)]
 #[test]
 fn clear_cache_removes_the_state_file_and_exits_zero() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -496,6 +509,7 @@ fn clear_cache_removes_the_state_file_and_exits_zero() {
     assert!(plan.is_file(), "the plan itself must be left alone");
 }
 
+#[cfg(unix)]
 #[test]
 fn clear_cache_without_an_output_exits_one() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -516,6 +530,7 @@ fn clear_cache_without_an_output_exits_one() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn clear_cache_with_resume_exits_one() {
     let dir = tempfile::tempdir().expect("temp dir");
@@ -539,6 +554,7 @@ fn clear_cache_with_resume_exits_one() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+#[cfg(unix)]
 #[test]
 fn the_help_documents_every_exit_code() {
     let dir = tempfile::tempdir().expect("temp dir");

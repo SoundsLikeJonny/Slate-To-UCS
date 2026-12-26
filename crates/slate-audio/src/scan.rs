@@ -5,7 +5,7 @@
 //! return them. A directory that cannot be listed is reported and the walk continues,
 //! because one unreadable folder in a 200-file session must not lose the other 199.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::ffi::OsStr;
 use std::fs::{self, DirEntry, Metadata};
 use std::io::Read;
@@ -270,7 +270,7 @@ fn has_audio_magic_at(path: &Path) -> std::io::Result<bool> {
 struct Walker<'a> {
     options: &'a ScanOptions,
     visited: HashSet<PathBuf>,
-    stack: Vec<(PathBuf, usize)>,
+    queue: VecDeque<(PathBuf, usize)>,
     report: ScanReport,
 }
 
@@ -279,14 +279,14 @@ impl<'a> Walker<'a> {
         Self {
             options,
             visited: HashSet::new(),
-            stack: Vec::new(),
+            queue: VecDeque::new(),
             report: ScanReport::default(),
         }
     }
 
     fn run(mut self, root: &Path) -> ScanReport {
-        self.stack.push((root.to_path_buf(), 0));
-        while let Some((directory, depth)) = self.stack.pop() {
+        self.queue.push_back((root.to_path_buf(), 0));
+        while let Some((directory, depth)) = self.queue.pop_front() {
             self.walk(&directory, depth);
         }
         self.report.files.sort();
@@ -310,14 +310,19 @@ impl<'a> Walker<'a> {
                 return;
             }
         };
+        let mut collected: Vec<DirEntry> = Vec::new();
         for entry in entries {
             match entry {
-                Ok(entry) => self.classify(entry, depth),
+                Ok(entry) => collected.push(entry),
                 Err(error) => self.report.unreadable.push(UnreadableDirectory {
                     path: directory.to_path_buf(),
                     message: error.to_string(),
                 }),
             }
+        }
+        collected.sort_by_key(|left| left.file_name());
+        for entry in collected {
+            self.classify(entry, depth);
         }
     }
 
@@ -397,7 +402,7 @@ impl<'a> Walker<'a> {
                 }
             }
         }
-        self.stack.push((path, depth + 1));
+        self.queue.push_back((path, depth + 1));
     }
 
     fn accept_file(&mut self, path: PathBuf) {
