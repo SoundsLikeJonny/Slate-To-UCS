@@ -78,6 +78,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: links resolve
         run: cargo xtask docs-check
+      - name: plan structure
+        run: cargo xtask plan-check
 
   shell:
     name: desktop shell compiles

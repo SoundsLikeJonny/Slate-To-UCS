@@ -13,6 +13,7 @@ mod changelog;
 mod docs_check;
 mod fetch_reaper_sdk;
 mod gen_golden;
+mod plan_check;
 mod reaper_install;
 mod sync_taxonomy;
 mod verify_versions;
@@ -42,6 +43,7 @@ fn main() -> ExitCode {
         "verify-versions" => verify_versions::run(rest),
         "changelog" => changelog::run(rest),
         "docs-check" => docs_check::run(rest),
+        "plan-check" => plan_check::run(rest),
         "gen-golden" => gen_golden::run(rest),
         "sync-taxonomy" => sync_taxonomy::run(rest),
         "fetch-reaper-sdk" => fetch_reaper_sdk::run(rest),
@@ -84,6 +86,7 @@ fn usage() -> String {
         "  changelog --release X.Y.Z",
         "                        assemble changelog.d fragments into CHANGELOG.md",
         "  docs-check            fail on broken relative links in Markdown",
+        "  plan-check            fail on a malformed docs/TASKS.md",
         "  gen-golden [--check]  regenerate or verify the conformance corpus",
         "  sync-taxonomy         refresh the bundled UCS CSV and its pinned hash",
         "  fetch-reaper-sdk      download the pinned REAPER extension headers",
@@ -126,6 +129,7 @@ mod tests {
             "verify-versions",
             "changelog",
             "docs-check",
+            "plan-check",
             "gen-golden",
             "sync-taxonomy",
             "fetch-reaper-sdk",
