@@ -30,7 +30,7 @@ fn row(path: &Path, filename: &str) -> serde_json::Value {
 fn write_plan(directory: &Path, rows: Vec<serde_json::Value>) -> PathBuf {
     let path = directory.join("plan.json");
     let document = serde_json::json!({
-        "state_version": 1,
+        "state_version": 2,
         "directory": directory.display().to_string(),
         "rows": rows,
     });
@@ -426,7 +426,7 @@ fn the_json_apply_carries_the_journal() {
 fn a_plan_from_a_future_version_exits_one() {
     let dir = tempfile::tempdir().expect("temp dir");
     let plan = dir.path().join("plan.json");
-    std::fs::write(&plan, br#"{"state_version":2,"rows":[]}"#).expect("write");
+    std::fs::write(&plan, br#"{"state_version":3,"rows":[]}"#).expect("write");
 
     let output = slate(&[
         "rename",
@@ -437,7 +437,7 @@ fn a_plan_from_a_future_version_exits_one() {
 
     assert_eq!(output.status.code(), Some(1));
     assert!(
-        String::from_utf8_lossy(&output.stderr).contains("state_version 2"),
+        String::from_utf8_lossy(&output.stderr).contains("state_version 3"),
         "stderr: {}",
         String::from_utf8_lossy(&output.stderr)
     );

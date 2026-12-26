@@ -321,7 +321,7 @@ fn parent_of(from: &Path, directory: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{ScanRow, STATE_VERSION};
+    use crate::scan::ScanRow;
 
     fn row(path: &str, filename: &str) -> ScanRow {
         ScanRow {
@@ -339,10 +339,7 @@ mod tests {
     }
 
     fn state(rows: Vec<ScanRow>) -> ScanState {
-        ScanState {
-            state_version: STATE_VERSION,
-            rows,
-        }
+        ScanState::new("models/ggml-base.en.bin", rows)
     }
 
     fn dir_with(names: &[&str]) -> tempfile::TempDir {

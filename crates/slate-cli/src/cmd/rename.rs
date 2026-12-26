@@ -305,7 +305,7 @@ fn exit_code(error: &RenameError) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scan::{ScanRow, ScanState, STATE_VERSION};
+    use crate::scan::{ScanRow, ScanState};
 
     fn args(directory: PathBuf) -> RenameArgs {
         RenameArgs {
@@ -336,10 +336,7 @@ mod tests {
 
     fn write_plan(directory: &Path, rows: Vec<ScanRow>) -> PathBuf {
         let path = directory.join("plan.json");
-        let state = ScanState {
-            state_version: STATE_VERSION,
-            rows,
-        };
+        let state = ScanState::new("models/ggml-base.en.bin", rows);
         std::fs::write(&path, serde_json::to_string(&state).expect("json")).expect("write");
         path
     }
@@ -549,7 +546,7 @@ mod tests {
     fn a_plan_from_a_future_version_exits_one() {
         let dir = dir_with(&[]);
         let plan = dir.path().join("plan.json");
-        std::fs::write(&plan, br#"{"state_version":2,"rows":[]}"#).expect("write");
+        std::fs::write(&plan, br#"{"state_version":3,"rows":[]}"#).expect("write");
         let mut args = args(dir.path().to_path_buf());
         args.plan = Some(plan);
 

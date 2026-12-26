@@ -273,6 +273,12 @@ impl Transcriber {
         }
     }
 
+    /// The whisper model this transcriber runs, which the scan cache keys on.
+    #[must_use]
+    pub fn model(&self) -> &Path {
+        &self.config.model
+    }
+
     /// Transcribe one file.
     ///
     /// # Errors

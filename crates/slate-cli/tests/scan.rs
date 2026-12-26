@@ -241,7 +241,7 @@ fn a_fixture_folder_produces_predictions() {
         serde_json::from_slice(&output.stdout).expect("json on stdout");
     let rows = document["rows"].as_array().expect("rows");
     assert_eq!(rows.len(), 2);
-    assert_eq!(document["state_version"], 1);
+    assert_eq!(document["state_version"], 2);
     assert_eq!(rows[0]["cat_id"], "DOORCreak");
     assert_eq!(rows[0]["decision"], "confident");
     assert_eq!(rows[0]["transcript"], TRANSCRIPT);
@@ -332,7 +332,11 @@ fn the_plan_is_written_to_the_output_file_and_resumed() {
         serde_json::from_str(&std::fs::read_to_string(&plan).expect("plan")).expect("json");
     assert_eq!(document["rows"].as_array().expect("rows").len(), 2);
     let state = std::fs::read_to_string(dir.path().join("plan.state.json")).expect("state");
-    assert!(state.contains("\"state_version\": 1"), "got {state}");
+    assert!(state.contains("\"state_version\": 2"), "got {state}");
+    assert!(
+        state.contains("\"model\": \"models/ggml-base.en.bin\""),
+        "the state must record the model it was produced with, got {state}"
+    );
 }
 
 #[test]
@@ -434,6 +438,100 @@ fn resume_without_an_output_exits_one() {
 
     let output = slate(
         &["scan", dir.path().to_str().expect("path"), "--resume"],
+        home.path(),
+        &whisper,
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+}
+
+#[test]
+fn clear_cache_removes_the_state_file_and_exits_zero() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home = tempfile::tempdir().expect("home");
+    let whisper = fixture(dir.path());
+    let plan = dir.path().join("plan.json");
+    let stub = start_stub(home.path(), 2);
+
+    let first = slate(
+        &[
+            "scan",
+            dir.path().to_str().expect("path"),
+            "--json",
+            "--out",
+            plan.to_str().expect("path"),
+        ],
+        home.path(),
+        &whisper,
+    );
+    stub.join().expect("stub");
+    assert_eq!(
+        first.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let state = dir.path().join("plan.state.json");
+    assert!(state.is_file(), "the state must be written");
+
+    let cleared = slate(
+        &[
+            "scan",
+            dir.path().to_str().expect("path"),
+            "--clear-cache",
+            "--out",
+            plan.to_str().expect("path"),
+        ],
+        home.path(),
+        &whisper,
+    );
+
+    assert_eq!(
+        cleared.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&cleared.stderr)
+    );
+    assert!(!state.exists(), "the state file must be gone");
+    assert!(plan.is_file(), "the plan itself must be left alone");
+}
+
+#[test]
+fn clear_cache_without_an_output_exits_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home = tempfile::tempdir().expect("home");
+    let whisper = working_whisper(dir.path());
+
+    let output = slate(
+        &["scan", dir.path().to_str().expect("path"), "--clear-cache"],
+        home.path(),
+        &whisper,
+    );
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("--clear-cache needs --out"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn clear_cache_with_resume_exits_one() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let home = tempfile::tempdir().expect("home");
+    let whisper = working_whisper(dir.path());
+    let plan = dir.path().join("plan.json");
+
+    let output = slate(
+        &[
+            "scan",
+            dir.path().to_str().expect("path"),
+            "--clear-cache",
+            "--resume",
+            "--out",
+            plan.to_str().expect("path"),
+        ],
         home.path(),
         &whisper,
     );

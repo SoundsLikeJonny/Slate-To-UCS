@@ -3,8 +3,9 @@
 //! The command walks the folder, transcribes every audio file, predicts a CatID for each
 //! transcript and prints one row per file as a table, as JSON or as CSV. `--creator` and
 //! `--source` fill the two ID blocks of the planned filename, `--limit` caps how many files
-//! one run reaches, and `--resume` skips every file the output already records, keyed on path
-//! and modification time.
+//! one run reaches, and `--resume` skips every file the state file already records, keyed on
+//! path, modification time, size and the whisper model. `--clear-cache` removes that state
+//! file and exits without scanning.
 //!
 //! Exit codes:
 //!
@@ -22,8 +23,8 @@ use slate_engine::Engine;
 
 use crate::pipeline::{CancelToken, Progress, Transcriber};
 use crate::scan::{
-    run_scan, state_path, write_state, ScanError, ScanOutcome, ScanRequest, ScanRow, ScanState,
-    STATE_VERSION,
+    clear_state, run_scan, state_path, write_state, ScanError, ScanOutcome, ScanRequest, ScanRow,
+    ScanState, STATE_VERSION,
 };
 use crate::whisper::WhisperConfig;
 use crate::{EXIT_ENGINE, EXIT_PARTIAL, EXIT_USER};
@@ -68,11 +69,16 @@ pub struct ScanArgs {
     #[arg(long, value_name = "N")]
     pub limit: Option<usize>,
 
-    /// Skip files the output already records, keyed on path and modification time.
+    /// Skip files the state file already records, keyed on path, modification time, size and
+    /// model.
     #[arg(long)]
     pub resume: bool,
 
-    /// Write the plan here instead of stdout. Required by --resume.
+    /// Remove the state file for --out and exit without scanning.
+    #[arg(long)]
+    pub clear_cache: bool,
+
+    /// Write the plan here instead of stdout. Required by --resume and --clear-cache.
     #[arg(long, value_name = "FILE")]
     pub out: Option<PathBuf>,
 }
@@ -91,6 +97,9 @@ pub fn run(args: &ScanArgs) -> u8 {
 /// Validate the arguments, run the scan and write the plan.
 fn scan(args: &ScanArgs) -> Result<u8, ScanError> {
     validate(args)?;
+    if args.clear_cache {
+        return clear_cache(args);
+    }
     let request = request_from(args);
     let engine = Engine::connect_or_spawn()?;
     let transcriber = Transcriber::new(
@@ -103,7 +112,10 @@ fn scan(args: &ScanArgs) -> Result<u8, ScanError> {
 
     write_output(args, &outcome)?;
     if let Some(path) = &request.state {
-        write_state(path, &ScanState::new(outcome.rows().to_vec()))?;
+        write_state(
+            path,
+            &ScanState::new(outcome.model(), outcome.rows().to_vec()),
+        )?;
     }
     if !args.json && !args.csv {
         eprintln!(
@@ -138,6 +150,16 @@ fn validate(args: &ScanArgs) -> Result<(), ScanError> {
                 .to_string(),
         ));
     }
+    if args.clear_cache && args.out.is_none() {
+        return Err(ScanError::User(
+            "--clear-cache needs --out, because the state file is named after it".to_string(),
+        ));
+    }
+    if args.clear_cache && args.resume {
+        return Err(ScanError::User(
+            "--clear-cache and --resume cannot be used together".to_string(),
+        ));
+    }
     if !args.directory.is_dir() {
         return Err(ScanError::Audio(slate_audio::AudioError::NotADirectory {
             path: args.directory.display().to_string(),
@@ -156,6 +178,26 @@ fn request_from(args: &ScanArgs) -> ScanRequest {
         resume: args.resume,
         state: args.out.as_deref().map(state_path),
     }
+}
+
+/// Remove the state file `--out` names and report whether it was there.
+fn clear_cache(args: &ScanArgs) -> Result<u8, ScanError> {
+    let output = args
+        .out
+        .as_ref()
+        .ok_or_else(|| ScanError::User("--clear-cache needs --out".to_string()))?;
+    let path = state_path(output);
+    let removed = clear_state(&path)?;
+    eprintln!(
+        "{} {}",
+        if removed {
+            "removed"
+        } else {
+            "no state file at"
+        },
+        path.display()
+    );
+    Ok(0)
 }
 
 /// Render the plan and write it to the output file or to stdout.
@@ -328,6 +370,7 @@ mod tests {
             source: None,
             limit: None,
             resume: false,
+            clear_cache: false,
             out: None,
         }
     }
@@ -658,10 +701,83 @@ mod tests {
     fn a_state_file_is_read_back_by_the_command() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = state_path(&dir.path().join("plan.csv"));
-        write_state(&path, &ScanState::new(vec![row("/takes/a.wav")])).expect("write");
+        write_state(
+            &path,
+            &ScanState::new("models/ggml-base.en.bin", vec![row("/takes/a.wav")]),
+        )
+        .expect("write");
 
         let state = read_state(&path).expect("read").expect("present");
 
         assert_eq!(state.rows.len(), 1);
+        assert_eq!(state.model, "models/ggml-base.en.bin");
+    }
+
+    #[test]
+    fn clear_cache_without_an_output_is_a_user_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut args = args(dir.path().to_path_buf());
+        args.clear_cache = true;
+
+        let error = validate(&args).expect_err("no output");
+
+        assert!(
+            matches!(&error, ScanError::User(message) if message.contains("--clear-cache needs --out")),
+            "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn clear_cache_with_resume_is_a_user_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut args = args(dir.path().to_path_buf());
+        args.clear_cache = true;
+        args.resume = true;
+        args.out = Some(dir.path().join("plan.json"));
+
+        let error = validate(&args).expect_err("conflict");
+
+        assert!(
+            matches!(&error, ScanError::User(message) if message.contains("cannot be used together")),
+            "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn clear_cache_removes_the_state_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = state_path(&dir.path().join("plan.json"));
+        write_state(&path, &ScanState::new("base.en", vec![row("/takes/a.wav")])).expect("write");
+        let mut args = args(dir.path().to_path_buf());
+        args.clear_cache = true;
+        args.out = Some(dir.path().join("plan.json"));
+
+        let code = scan(&args).expect("cleared");
+
+        assert_eq!(code, 0);
+        assert!(!path.exists(), "{} must be gone", path.display());
+    }
+
+    #[test]
+    fn clear_cache_of_a_folder_with_no_state_is_still_success() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut args = args(dir.path().to_path_buf());
+        args.clear_cache = true;
+        args.out = Some(dir.path().join("plan.json"));
+
+        let code = scan(&args).expect("cleared");
+
+        assert_eq!(code, 0);
+    }
+
+    #[test]
+    fn clear_cache_without_an_output_is_refused_by_the_action_too() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut args = args(dir.path().to_path_buf());
+        args.clear_cache = true;
+
+        let error = clear_cache(&args).expect_err("no output");
+
+        assert!(matches!(error, ScanError::User(_)), "got {error:?}");
     }
 }

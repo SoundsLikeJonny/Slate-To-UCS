@@ -8,10 +8,11 @@
 //! lose the other 199.
 //!
 //! The same [`ScanState`] document is both the plan and the resume record. `--resume` reads
-//! it back and skips every file whose path and modification time already appear in it, so a
-//! cancelled run continues where it stopped and an unchanged file is never transcribed
-//! twice. The document carries [`STATE_VERSION`], and a version this build does not write is
-//! refused rather than guessed at.
+//! it back and skips every file whose [`CacheKey`] — path, modification time, size and the
+//! whisper model — already appears in it, so a cancelled run continues where it stopped and
+//! an unchanged file is never transcribed or predicted twice. The document carries
+//! [`STATE_VERSION`], and a version this build does not write is refused rather than guessed
+//! at.
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -26,7 +27,10 @@ use crate::pipeline::{PipelineError, Progress, Transcriber};
 use crate::whisper::TranscribeError;
 
 /// The version of the plan document and of the resume state file.
-pub const STATE_VERSION: u32 = 1;
+///
+/// Version 2 added the whisper model to the document and to every cache key, so a version 1
+/// document is refused instead of being resumed against a model it was not written with.
+pub const STATE_VERSION: u32 = 2;
 
 /// How many transcripts go into one `/predict` request.
 ///
@@ -65,6 +69,35 @@ impl ScanRow {
     pub fn is_failed(&self) -> bool {
         self.error.is_some()
     }
+
+    /// The cache key this row is stored under for `model`.
+    #[must_use]
+    pub fn cache_key(&self, model: &str) -> CacheKey {
+        CacheKey {
+            path: self.path.clone(),
+            modified_ms: self.modified_ms,
+            size: self.size,
+            model: model.to_string(),
+        }
+    }
+}
+
+/// The key a cached row is stored under: the file's path, modification time and size, and the
+/// whisper model that produced its transcript.
+///
+/// Every part is in the key on purpose. A file edited in place keeps its path, a rewrite
+/// usually changes the size, and a different model produces a different transcript from the
+/// same audio, so a change to any one of them must re-run the file.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CacheKey {
+    /// The file, as the walk found it.
+    pub path: String,
+    /// Modification time in milliseconds since the Unix epoch.
+    pub modified_ms: u64,
+    /// Size in bytes.
+    pub size: u64,
+    /// The whisper model that produced the transcript.
+    pub model: String,
 }
 
 /// The plan document, and the resume state file, which share one shape.
@@ -72,6 +105,12 @@ impl ScanRow {
 pub struct ScanState {
     /// The version of this document.
     pub state_version: u32,
+    /// The whisper model every row was produced with, which is part of every cache key.
+    ///
+    /// A document written before this field existed deserialises with an empty model and is
+    /// then refused by the version gate, so serde never reports the mismatch instead.
+    #[serde(default)]
+    pub model: String,
     /// The rows, in scan order.
     pub rows: Vec<ScanRow>,
 }
@@ -79,11 +118,21 @@ pub struct ScanState {
 impl ScanState {
     /// A document at the current [`STATE_VERSION`].
     #[must_use]
-    pub fn new(rows: Vec<ScanRow>) -> Self {
+    pub fn new(model: impl Into<String>, rows: Vec<ScanRow>) -> Self {
         Self {
             state_version: STATE_VERSION,
+            model: model.into(),
             rows,
         }
+    }
+
+    /// The cache keys this document records, one per row.
+    #[must_use]
+    pub fn cache_keys(&self) -> HashSet<CacheKey> {
+        self.rows
+            .iter()
+            .map(|row| row.cache_key(&self.model))
+            .collect()
     }
 }
 
@@ -107,12 +156,19 @@ pub struct ScanRequest {
 /// The result of a scan run.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ScanOutcome {
+    model: String,
     rows: Vec<ScanRow>,
     skipped: usize,
     scanned: usize,
 }
 
 impl ScanOutcome {
+    /// The whisper model the rows were produced with.
+    #[must_use]
+    pub fn model(&self) -> &str {
+        &self.model
+    }
+
     /// Every row, resumed rows first and then the files this run reached.
     #[must_use]
     pub fn rows(&self) -> &[ScanRow] {
@@ -229,7 +285,9 @@ impl Predictor for Engine {
 ///
 /// A file that fails to decode or transcribe becomes a failed row and the run continues. A
 /// missing whisper binary stops the run, because every remaining file would fail the same
-/// way.
+/// way. A resumed file is skipped only when its [`CacheKey`] matches a row in the state file,
+/// so a changed file or a changed model is transcribed and predicted again, and its new row
+/// replaces the old one rather than being added beside it.
 ///
 /// # Errors
 ///
@@ -245,20 +303,29 @@ pub fn run_scan(
     progress: &mut dyn FnMut(Progress),
 ) -> Result<ScanOutcome, ScanError> {
     let report = slate_audio::scan(&request.directory, &ScanOptions::default())?;
-    let previous = match (&request.state, request.resume) {
-        (Some(path), true) => read_state(path)?.map_or_else(Vec::new, |state| state.rows),
-        _ => Vec::new(),
+    let model = transcriber.model().display().to_string();
+    let (previous, resumed) = match (&request.state, request.resume) {
+        (Some(path), true) => match read_state(path)? {
+            Some(state) => {
+                let keys = state.cache_keys();
+                (state.rows, keys)
+            }
+            None => (Vec::new(), HashSet::new()),
+        },
+        _ => (Vec::new(), HashSet::new()),
     };
-    let resumed: HashSet<(String, u64)> = previous
-        .iter()
-        .map(|row| (row.path.clone(), row.modified_ms))
-        .collect();
 
     let mut skipped = 0;
     let mut candidates: Vec<(PathBuf, FileStamp)> = Vec::new();
     for path in report.files() {
         let stamp = file_stamp(path)?;
-        if resumed.contains(&(path.display().to_string(), stamp.modified_ms)) {
+        let key = CacheKey {
+            path: path.display().to_string(),
+            modified_ms: stamp.modified_ms,
+            size: stamp.size,
+            model: model.clone(),
+        };
+        if resumed.contains(&key) {
             skipped += 1;
         } else {
             candidates.push((path.clone(), stamp));
@@ -269,7 +336,14 @@ pub fn run_scan(
     }
 
     let total = candidates.len();
-    let mut rows = previous;
+    let rerun: HashSet<String> = candidates
+        .iter()
+        .map(|(path, _)| path.display().to_string())
+        .collect();
+    let mut rows: Vec<ScanRow> = previous
+        .into_iter()
+        .filter(|row| !rerun.contains(&row.path))
+        .collect();
     let mut transcribed: Vec<(usize, String)> = Vec::new();
     for (offset, (path, stamp)) in candidates.iter().enumerate() {
         let index = offset + 1;
@@ -367,6 +441,7 @@ pub fn run_scan(
     }
 
     Ok(ScanOutcome {
+        model,
         rows,
         skipped,
         scanned: report.len(),
@@ -427,6 +502,24 @@ pub fn write_state(path: &Path, state: &ScanState) -> Result<(), ScanError> {
         path: path.display().to_string(),
         reason: error.to_string(),
     })
+}
+
+/// Remove the persisted state for a folder, returning whether a file was removed.
+///
+/// A folder that never had a state file is not an error, so clearing twice is harmless.
+///
+/// # Errors
+///
+/// Returns [`ScanError::State`] when the file exists but cannot be removed.
+pub fn clear_state(path: &Path) -> Result<bool, ScanError> {
+    match std::fs::remove_file(path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(ScanError::State {
+            path: path.display().to_string(),
+            reason: error.to_string(),
+        }),
+    }
 }
 
 /// Read a file's modification time and size.
@@ -639,11 +732,16 @@ mod tests {
 
     #[cfg(unix)]
     fn transcriber(directory: &Path, scratch: &Path) -> Transcriber {
+        transcriber_with_model(directory, scratch, "models/ggml-base.en.bin")
+    }
+
+    #[cfg(unix)]
+    fn transcriber_with_model(directory: &Path, scratch: &Path, model: &str) -> Transcriber {
         let binary = fake_whisper(directory, &format!("{OUTPUT_BASE}{WRITE_TRANSCRIPT}"));
         Transcriber::new(
             crate::whisper::WhisperConfig {
                 binary,
-                model: PathBuf::from("models/ggml-base.en.bin"),
+                model: PathBuf::from(model),
             },
             crate::pipeline::CancelToken::new(),
             scratch,
@@ -676,10 +774,49 @@ mod tests {
 
     #[test]
     fn a_state_document_is_written_at_the_current_version() {
-        let state = ScanState::new(vec![row("a.wav", 1)]);
+        let state = ScanState::new("models/ggml-base.en.bin", vec![row("a.wav", 1)]);
 
         assert_eq!(state.state_version, STATE_VERSION);
+        assert_eq!(state.model, "models/ggml-base.en.bin");
         assert_eq!(state.rows.len(), 1);
+    }
+
+    #[test]
+    fn a_row_cache_key_carries_the_path_the_stamp_and_the_model() {
+        let key = row("a.wav", 7).cache_key("models/ggml-small.en.bin");
+
+        assert_eq!(key.path, "a.wav");
+        assert_eq!(key.modified_ms, 7);
+        assert_eq!(key.size, 1);
+        assert_eq!(key.model, "models/ggml-small.en.bin");
+    }
+
+    #[test]
+    fn a_cache_key_differs_when_any_part_differs() {
+        let base = row("a.wav", 7).cache_key("base.en");
+
+        assert_ne!(base, row("b.wav", 7).cache_key("base.en"));
+        assert_ne!(base, row("a.wav", 8).cache_key("base.en"));
+        assert_ne!(
+            base,
+            ScanRow {
+                size: 2,
+                ..row("a.wav", 7)
+            }
+            .cache_key("base.en")
+        );
+        assert_ne!(base, row("a.wav", 7).cache_key("small.en"));
+    }
+
+    #[test]
+    fn the_cache_keys_of_a_document_use_its_own_model() {
+        let state = ScanState::new("small.en", vec![row("a.wav", 7), row("b.wav", 8)]);
+
+        let keys = state.cache_keys();
+
+        assert_eq!(keys.len(), 2);
+        assert!(keys.contains(&row("a.wav", 7).cache_key("small.en")));
+        assert!(!keys.contains(&row("a.wav", 7).cache_key("base.en")));
     }
 
     #[test]
@@ -707,7 +844,7 @@ mod tests {
     fn a_state_file_round_trips() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("plan.state.json");
-        let state = ScanState::new(vec![row("a.wav", 7)]);
+        let state = ScanState::new("models/ggml-base.en.bin", vec![row("a.wav", 7)]);
 
         write_state(&path, &state).expect("write");
 
@@ -718,12 +855,26 @@ mod tests {
     fn a_state_file_from_a_future_version_is_refused() {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("plan.state.json");
-        std::fs::write(&path, br#"{"state_version":2,"rows":[]}"#).expect("write");
+        std::fs::write(&path, br#"{"state_version":3,"rows":[]}"#).expect("write");
 
         let error = read_state(&path).expect_err("future version");
 
         assert!(
-            matches!(&error, ScanError::State { reason, .. } if reason.contains("state_version 2")),
+            matches!(&error, ScanError::State { reason, .. } if reason.contains("state_version 3")),
+            "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_state_file_from_version_one_is_refused_by_the_version_gate() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("plan.state.json");
+        std::fs::write(&path, br#"{"state_version":1,"rows":[]}"#).expect("write");
+
+        let error = read_state(&path).expect_err("old version");
+
+        assert!(
+            matches!(&error, ScanError::State { reason, .. } if reason.contains("state_version 1")),
             "got {error:?}"
         );
     }
@@ -744,7 +895,38 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("absent").join("plan.state.json");
 
-        let error = write_state(&path, &ScanState::new(Vec::new())).expect_err("missing dir");
+        let error =
+            write_state(&path, &ScanState::new("base.en", Vec::new())).expect_err("missing dir");
+
+        assert!(matches!(error, ScanError::State { .. }), "got {error:?}");
+    }
+
+    #[test]
+    fn clearing_a_state_file_removes_it() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("plan.state.json");
+        write_state(&path, &ScanState::new("base.en", vec![row("a.wav", 7)])).expect("write");
+
+        let removed = clear_state(&path).expect("clear");
+
+        assert!(removed);
+        assert!(!path.exists(), "{} must be gone", path.display());
+    }
+
+    #[test]
+    fn clearing_a_state_file_that_is_not_there_is_not_an_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+
+        let removed = clear_state(&dir.path().join("absent.state.json")).expect("clear");
+
+        assert!(!removed);
+    }
+
+    #[test]
+    fn clearing_a_state_path_that_cannot_be_removed_is_a_state_error() {
+        let dir = tempfile::tempdir().expect("temp dir");
+
+        let error = clear_state(dir.path()).expect_err("a directory is not a state file");
 
         assert!(matches!(error, ScanError::State { .. }), "got {error:?}");
     }
@@ -889,6 +1071,7 @@ mod tests {
         assert_eq!(outcome.rows().len(), 2);
         assert_eq!(outcome.scanned(), 2);
         assert_eq!(outcome.skipped(), 0);
+        assert_eq!(outcome.model(), "models/ggml-base.en.bin");
         assert!(!outcome.has_failures());
         let first = &outcome.rows()[0];
         assert!(first.path.ends_with("a.wav"), "got {}", first.path);
@@ -1019,7 +1202,11 @@ mod tests {
         let state = dir.path().join("plan.state.json");
         let first = run_scan(&request(dir.path()), &transcriber, &predictor, &mut |_| {})
             .expect("first scan");
-        write_state(&state, &ScanState::new(first.rows().to_vec())).expect("write state");
+        write_state(
+            &state,
+            &ScanState::new(first.model(), first.rows().to_vec()),
+        )
+        .expect("write state");
         let mut resumed = request(dir.path());
         resumed.resume = true;
         resumed.state = Some(state);
@@ -1047,7 +1234,11 @@ mod tests {
         let state = dir.path().join("plan.state.json");
         let first = run_scan(&request(dir.path()), &transcriber, &predictor, &mut |_| {})
             .expect("first scan");
-        write_state(&state, &ScanState::new(first.rows().to_vec())).expect("write state");
+        write_state(
+            &state,
+            &ScanState::new(first.model(), first.rows().to_vec()),
+        )
+        .expect("write state");
         let file = std::fs::File::options()
             .write(true)
             .open(&path)
@@ -1061,8 +1252,113 @@ mod tests {
         let outcome = run_scan(&resumed, &transcriber, &predictor, &mut |_| {}).expect("resume");
 
         assert_eq!(outcome.skipped(), 0);
-        assert_eq!(outcome.rows().len(), 2);
+        assert_eq!(outcome.rows().len(), 1);
+        assert_eq!(outcome.rows()[0].modified_ms, 1_700_000_000_000);
         assert_eq!(predictor.batch_sizes(), vec![1, 1]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resume_with_a_changed_model_transcribes_again() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let scratch = tempfile::tempdir().expect("scratch");
+        write_wav(&dir.path().join("a.wav"), 1_600);
+        let predictor = StubPredictor::new(echo);
+        let state = dir.path().join("plan.state.json");
+        let base = transcriber_with_model(dir.path(), scratch.path(), "models/ggml-base.en.bin");
+        let first =
+            run_scan(&request(dir.path()), &base, &predictor, &mut |_| {}).expect("first scan");
+        write_state(
+            &state,
+            &ScanState::new(first.model(), first.rows().to_vec()),
+        )
+        .expect("write state");
+        let small = transcriber_with_model(dir.path(), scratch.path(), "models/ggml-small.en.bin");
+        let mut resumed = request(dir.path());
+        resumed.resume = true;
+        resumed.state = Some(state);
+
+        let outcome = run_scan(&resumed, &small, &predictor, &mut |_| {}).expect("resume");
+
+        assert_eq!(outcome.skipped(), 0);
+        assert_eq!(outcome.model(), "models/ggml-small.en.bin");
+        assert_eq!(outcome.rows().len(), 1);
+        assert_eq!(predictor.batch_sizes(), vec![1, 1]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_resume_with_a_changed_size_transcribes_again() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let scratch = tempfile::tempdir().expect("scratch");
+        let path = dir.path().join("a.wav");
+        write_wav(&path, 1_600);
+        let transcriber = transcriber(dir.path(), scratch.path());
+        let predictor = StubPredictor::new(echo);
+        let state = dir.path().join("plan.state.json");
+        let first = run_scan(&request(dir.path()), &transcriber, &predictor, &mut |_| {})
+            .expect("first scan");
+        write_state(
+            &state,
+            &ScanState::new(first.model(), first.rows().to_vec()),
+        )
+        .expect("write state");
+        write_wav(&path, 3_200);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .expect("open");
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .expect("set time");
+        let mut resumed = request(dir.path());
+        resumed.resume = true;
+        resumed.state = Some(state);
+
+        let outcome = run_scan(&resumed, &transcriber, &predictor, &mut |_| {}).expect("resume");
+
+        assert_eq!(outcome.skipped(), 0);
+        assert_eq!(predictor.batch_sizes(), vec![1, 1]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_re_run_file_replaces_its_previous_row() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let scratch = tempfile::tempdir().expect("scratch");
+        let changed = dir.path().join("a.wav");
+        write_wav(&changed, 1_600);
+        write_wav(&dir.path().join("b.wav"), 1_600);
+        let transcriber = transcriber(dir.path(), scratch.path());
+        let predictor = StubPredictor::new(echo);
+        let state = dir.path().join("plan.state.json");
+        let first = run_scan(&request(dir.path()), &transcriber, &predictor, &mut |_| {})
+            .expect("first scan");
+        write_state(
+            &state,
+            &ScanState::new(first.model(), first.rows().to_vec()),
+        )
+        .expect("write state");
+        let file = std::fs::File::options()
+            .write(true)
+            .open(&changed)
+            .expect("open");
+        file.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000))
+            .expect("set time");
+        let mut resumed = request(dir.path());
+        resumed.resume = true;
+        resumed.state = Some(state);
+
+        let outcome = run_scan(&resumed, &transcriber, &predictor, &mut |_| {}).expect("resume");
+
+        assert_eq!(outcome.skipped(), 1);
+        assert_eq!(outcome.rows().len(), 2);
+        let rows: Vec<&ScanRow> = outcome
+            .rows()
+            .iter()
+            .filter(|row| row.path.ends_with("a.wav"))
+            .collect();
+        assert_eq!(rows.len(), 1, "a re-run file must have exactly one row");
+        assert_eq!(rows[0].modified_ms, 1_700_000_000_000);
     }
 
     #[cfg(unix)]

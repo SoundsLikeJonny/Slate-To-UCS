@@ -119,7 +119,24 @@ mod tests {
                 assert!(!args.json);
                 assert!(!args.csv);
                 assert!(!args.resume);
+                assert!(!args.clear_cache);
                 assert!(args.out.is_none());
+            }
+            other => panic!("expected scan, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_scan_with_clear_cache() {
+        let cli =
+            Cli::try_parse_from(["slate", "scan", "takes", "--clear-cache", "--out", "p.json"])
+                .expect("parsed");
+
+        match cli.command {
+            Command::Scan(args) => {
+                assert!(args.clear_cache);
+                assert!(!args.resume);
+                assert_eq!(args.out, Some(std::path::PathBuf::from("p.json")));
             }
             other => panic!("expected scan, got {other:?}"),
         }
