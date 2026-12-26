@@ -102,23 +102,6 @@ No surface owns inference.
     changed code gets a review by `reviewer` before the work continues. The roster and the
     two-skill cascade are in `.agents/agents/`.
 
-### 2.1 Task plan (binding)
-
-[`docs/TASKS.md`](docs/TASKS.md) is the work queue. Every change maps to a task ID there.
-
-- Work from the plan. Do not start a task until every task in its `Deps` is checked `[x]`, and do
-  not redo a task already checked `[x]` unless its evidence is wrong.
-- Use the task's assigned role. The orchestrator (`.agents/agents/orchestrator.md`) picks the next
-  unblocked task and delegates each role in its own cmux pane under rule 16. The calling agent
-  never does the implementation itself.
-- Check a box only after the acceptance command has run and the PR is open. Record the command,
-  result and PR in the progress log. Never check a box without evidence.
-- A task blocked on the owner, a real host or the separate `ttucs` repository is recorded as
-  `blocked` in the progress log; pick the next unblocked task instead of substituting a decision.
-- One task per branch and PR. Never merge, never push `main`, never force-push.
-- `cargo xtask plan-check` (task T001) validates the plan's structure. Ordering, evidence and
-  scope are enforced by review, not mechanically.
-
 ## 3. How it works (high level)
 
 ```
