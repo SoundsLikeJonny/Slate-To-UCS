@@ -182,6 +182,7 @@ has run and the PR is open. Format:
 
 - T001 — done — `cargo xtask plan-check` exit 0, `cargo test -p xtask` 101 passed — commit `c730b14` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T001 — blocked — push and PR need a GitHub credential — set `GITHUB_TOKEN` or run `gh auth login`
+- T002 — done — `cargo xtask docs-check` exit 0, `cargo xtask plan-check` exit 0, `cargo test -p xtask` 101 passed — commit `a80abfa` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 
 ## Owner decisions and external work
 
