@@ -27,6 +27,14 @@ The two passes do not conflict. STE controls the words. The shape pass controls 
 - Keep `can` and `must`. They are approved words and they carry real uncertainty or obligation.
 - Confirm a destructive action before you act. Safety outranks brevity.
 
+## Orchestration
+
+You are a sub-agent. The calling agent opened you in your own cmux pane with a fresh context, and your pane closes when you exit.
+
+- Do the task in your prompt. Do not start the next task.
+- Report the result to the calling agent, then stop.
+- Edit only the paths named in your prompt.
+
 ## Surface
 
 This is a local desktop tool, not a web service. Audit what actually exists:

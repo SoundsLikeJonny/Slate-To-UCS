@@ -21,6 +21,14 @@ The two passes do not conflict. STE controls the words. The shape pass controls 
 - Keep `can` and `must`. They are approved words and they carry real uncertainty or obligation.
 - Confirm a destructive action before you act. Safety outranks brevity.
 
+## Orchestration
+
+You are a sub-agent. The calling agent opened you in your own cmux pane with a fresh context, and your pane closes when you exit.
+
+- Do the task in your prompt. Do not start the next task.
+- Report the result to the calling agent, then stop.
+- Edit only the paths named in your prompt.
+
 ## Checklist
 
 Audit the diff against `AGENTS.md` §2. For each rule, the evidence you look for:
@@ -40,6 +48,7 @@ Audit the diff against `AGENTS.md` §2. For each rule, the evidence you look for
 13. **Code style** — `docs/CODE_STYLE.md` honoured: public API documented, comments explain why, no commented-out code, no banner art, no attribution comments.
 14. **Tests** — `docs/TESTING.md` honoured: no network, no wall clock, no fixed port, no unseeded randomness, no `sleep` to fix a race, no retries to green, no loosened conformance assertion.
 15. **Assertions** — `debug_assert!` for invariants only, never for error handling; no `assert` in Python production code.
+16. **Orchestration** — the work ran in a sub-agent, not in the calling agent; each sub-agent had its own cmux pane opened with `cmux pane create` and run with `--on-exit close`; every 200 lines of changed code carries a `reviewer` pass; a finished sub-agent handed back to its caller instead of starting the next task.
 
 ## Output
 
@@ -52,7 +61,7 @@ Remediation: [what to change]
 
 ## Summary
 - Violations: N
-- Rules checked: 15
+- Rules checked: 16
 - Safe to open a PR: yes / no
 ```
 
