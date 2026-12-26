@@ -53,13 +53,30 @@ function describe(error: unknown): string {
   return String(error);
 }
 
-/** The kinds the shell's `CommandError` can carry. */
+/**
+ * The kinds the shell's `CommandError` can carry.
+ *
+ * `CommandError::from(EngineError)` passes `EngineError::kind()` through unchanged, so every
+ * kind `crates/slate-engine/src/error.rs` can produce belongs here. A kind missing from this
+ * set reaches the UI as a transport failure, which reads as "could not reach the engine" for
+ * a `schema_mismatch` or an `unauthorised` the engine answered.
+ */
 const SHELL_KINDS: ReadonlySet<string> = new Set([
   "audio",
   "probe_unsupported",
   "internal",
   "not_ready",
   "transport",
+  "not_installed",
+  "startup_timeout",
+  "warm_timeout",
+  "unhealthy",
+  "unauthorised",
+  "schema_mismatch",
+  "request_too_large",
+  "endpoint_file",
+  "status",
+  "malformed",
 ]);
 
 /**
@@ -91,11 +108,17 @@ function isNotReady(error: unknown): boolean {
   );
 }
 
-/** Parse a JSON request body, or `undefined` when it is not a JSON object. */
+/**
+ * Parse a JSON request body, or `undefined` when it is not a JSON object.
+ *
+ * An array is not a record: `JSON.parse("[1,2]")` is an object to `typeof`, and accepting it
+ * would answer `/predict` with an empty `texts` list and a 200 while `/scan` and `/probe`
+ * answer 400 for the same body.
+ */
 function bodyOf(init: RequestInit | undefined): Record<string, unknown> | undefined {
   try {
     const parsed: unknown = JSON.parse(String(init?.body ?? "{}"));
-    return typeof parsed === "object" && parsed !== null
+    return typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)
       ? (parsed as Record<string, unknown>)
       : undefined;
   } catch {

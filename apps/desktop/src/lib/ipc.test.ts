@@ -188,6 +188,32 @@ describe("ipcFetch", () => {
     expect((error as EngineError).message).toBe("the shell grew a new failure");
   });
 
+  it.each([
+    "not_installed",
+    "startup_timeout",
+    "warm_timeout",
+    "unhealthy",
+    "unauthorised",
+    "schema_mismatch",
+    "request_too_large",
+    "endpoint_file",
+    "status",
+    "malformed",
+  ])("keeps the %s kind an engine error carries", async (kind) => {
+    bridge(async () => {
+      throw { kind, message: `the engine reported ${kind}` };
+    });
+
+    const error = await ipcFetch("http://ipc.invalid/predict", {
+      method: "POST",
+      body: JSON.stringify({ texts: ["a door"] }),
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).kind).toBe(kind);
+    expect((error as EngineError).message).toBe(`the engine reported ${kind}`);
+  });
+
   it("answers 400 when the scan body has no root", async () => {
     const invoke = vi.fn(async () => ({}));
     bridge(invoke);
@@ -234,6 +260,58 @@ describe("ipcFetch", () => {
     const response = await ipcFetch("http://ipc.invalid/scan", {
       method: "POST",
       body: "5",
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the predict body is a JSON array", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/predict", {
+      method: "POST",
+      body: "[1,2]",
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the scan body is a JSON array", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/scan", {
+      method: "POST",
+      body: '["/slates"]',
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the probe body is not JSON", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/probe", {
+      method: "POST",
+      body: "not json",
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the probe body is a JSON null", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/probe", {
+      method: "POST",
+      body: "null",
     });
 
     expect(response.status).toBe(400);

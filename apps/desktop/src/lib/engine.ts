@@ -36,7 +36,15 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 /** Why a request failed, in the terms the UI branches on. */
 export type EngineErrorKind =
   | "transport"
+  | "not_installed"
+  | "startup_timeout"
+  | "warm_timeout"
+  | "unhealthy"
   | "unauthorised"
+  | "schema_mismatch"
+  | "request_too_large"
+  | "endpoint_file"
+  | "malformed"
   | "too_large"
   | "bad_request"
   | "not_found"

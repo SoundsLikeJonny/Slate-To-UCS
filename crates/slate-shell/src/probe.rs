@@ -53,10 +53,11 @@ pub struct ProbeReply {
 
 /// Describe an audio file from its container header.
 ///
-/// The file is opened twice: once for the first [`PROBE_HEADER_BYTES`] that decide the
-/// container, and once to walk the chunk table and read the `fmt ` body by offset. The walk
-/// reads each metadata chunk before `data`, up to [`slate_audio::MAX_HEADER_CHUNK_BYTES`]
-/// each. The audio payload is never read, so a large take costs the same as a small one.
+/// The file is opened three times: once for the first [`PROBE_HEADER_BYTES`] that decide the
+/// container, once by [`slate_audio::read_header`] to walk the chunk table, and once to read
+/// the `fmt ` body by offset. The walk reads each metadata chunk before `data`, up to
+/// [`slate_audio::MAX_HEADER_CHUNK_BYTES`] each. The audio payload is never read, so a large
+/// take costs the same as a small one.
 ///
 /// # Errors
 ///
@@ -317,6 +318,18 @@ mod tests {
     }
 
     #[test]
+    fn a_zero_length_data_chunk_reports_zero_duration() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut header = fmt();
+        header.data_len = 0;
+        let path = write(dir.path(), "take.wav", &wav_bytes(&header));
+
+        let reply = probe_file(&path).expect("probe");
+
+        assert_eq!(reply.source.duration_seconds, Some(0.0));
+    }
+
+    #[test]
     fn a_zero_bit_depth_reports_no_bit_depth() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut header = fmt();
@@ -387,6 +400,34 @@ mod tests {
             matches!(
                 err,
                 ShellError::Audio(slate_audio::AudioError::MissingChunk("fmt "))
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn a_fmt_chunk_shorter_than_sixteen_bytes_is_truncated() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut bytes = b"RIFF\x00\x00\x00\x00WAVE".to_vec();
+        bytes.extend_from_slice(b"fmt ");
+        bytes.extend_from_slice(&8_u32.to_le_bytes());
+        bytes.extend_from_slice(&[0_u8; 8]);
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&0_u32.to_le_bytes());
+        let riff = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        let path = write(dir.path(), "take.wav", &bytes);
+
+        let err = probe_file(&path).expect_err("short fmt");
+
+        assert!(
+            matches!(
+                err,
+                ShellError::Audio(AudioError::Truncated {
+                    chunk: "fmt ",
+                    claimed: 16,
+                    available: 8
+                })
             ),
             "got {err:?}"
         );
