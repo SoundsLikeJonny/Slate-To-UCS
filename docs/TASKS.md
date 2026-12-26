@@ -49,7 +49,7 @@ recordist can point at a folder and get UCS-named files back safely.
 | T003 | **Refresh AGENTS.md §11 and MILESTONES tracking** — replace the stale "not yet created" state with the real tree (desktop, audio, tagger, shell, partial REAPER, packaging) and update milestone status tables. | — | implementer | §11 names only existing paths; `cargo xtask docs-check` passes; no stale claims remain. | [x] |
 | T004 | **Contract drift gate** `[ttucs]` — generate or verify TS and Rust types against `packages/contract/openapi.yaml`, add a drift check to `just check` and CI, and open a `ttucs` PR if `docs/serve-api.md` must move with it. | — | implementer | `cargo xtask contract-check` fails on a deliberate edit to `openapi.yaml`; CI runs it; `cargo test --workspace` passes. | [ ] |
 | T005 | **Changelog fragment assembler and PR gate** — wire the fragment reader into `cargo xtask changelog --release`, add a CI check requiring a fragment for PRs touching `crates/`, `apps/`, `packages/contract/` or `tools/` unless labelled `skip-changelog`. | — | implementer | Unit tests cover assembly order, fragment deletion and compare links; CI fails a PR without a fragment; `cargo xtask changelog --check` passes. | [x] |
-| T006 | **Fuzz target and per-crate coverage floors** — add the missing `crates/slate-audio/fuzz` target for the WAV and RF64 parser and enforce the per-crate floors from `docs/TESTING.md` in `just coverage` and CI. | — | implementer | `cargo xtask fuzz` runs a 60 s smoke; `just coverage` enforces each crate floor; CI green. | [ ] |
+| T006 | **Fuzz target and per-crate coverage floors** — add the missing `crates/slate-audio/fuzz` target for the WAV and RF64 parser and enforce the per-crate floors from `docs/TESTING.md` in `just coverage` and CI. | — | implementer | `cargo xtask fuzz` runs a 60 s smoke; `just coverage` enforces each crate floor; CI green. | [x] |
 
 ## Phase 1 — Usable vertical slice: scan → transcribe → review → rename (T007–T036)
 
@@ -185,6 +185,7 @@ has run and the PR is open. Format:
 - T002 — done — `cargo xtask docs-check` exit 0, `cargo xtask plan-check` exit 0, `cargo test -p xtask` 101 passed — commit `a80abfa` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T003 — done — `cargo xtask docs-check` exit 0, `cargo xtask plan-check` exit 0, `cargo test --workspace` 451 passed — commit `df955e9` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T005 — done — `cargo xtask changelog --check` exit 0, `cargo test -p xtask` 121 passed — commit `89fb0e0` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
+- T006 — done — `cargo xtask fuzz` exit 0, `cargo xtask coverage` exit 0, `cargo test -p xtask` 133 passed — commit `c9cbaa2` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 
 ## Owner decisions and external work
 
