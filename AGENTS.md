@@ -100,7 +100,10 @@ No surface owns inference.
     the calling agent then runs `cmux pane <selector> close`. A sub-agent that finishes reports
     back to the calling agent and stops; it does not pick up the next task. Every 200 lines of
     changed code gets a review by `reviewer` before the work continues. The roster and the
-    two-skill cascade are in `.agents/agents/`.
+    two-skill cascade are in `.agents/agents/`. **At most 50 sub-agents per run**, counting every
+    spawn including a retry after a failure and a re-spawn after a review rejection. At 50 the
+    calling agent stops spawning, finishes the task in flight and reports what remains with the
+    count reached. Only the owner raises the cap.
 
 ### 2.1 Task plan (binding)
 

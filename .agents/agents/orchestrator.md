@@ -49,6 +49,10 @@ For each sub-agent:
 4. When it exits, close the pane: `cmux pane <selector> close`.
 5. Read its report. A sub-agent that finishes reports back and stops; it does not pick the next task.
 
+**Cap: 50 sub-agents per run.** Count every spawn, including a retry after a failure and a
+re-spawn after a review rejection. At 50, stop spawning, finish the task in flight, and report what
+remains with the count reached. Do not raise the cap yourself; only the owner can.
+
 If `cmux` is unavailable, stop and report the blocker. Do not do the work in the calling agent.
 
 ## Which role for what
