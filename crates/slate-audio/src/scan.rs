@@ -493,8 +493,8 @@ mod tests {
     fn extension_match_is_case_insensitive() {
         let dir = tempfile::tempdir().expect("temp dir");
         write_audio(&dir.path().join("TAKE.WAV"));
-        write_audio(&dir.path().join("take.Wav"));
-        write_audio(&dir.path().join("take.wav"));
+        write_audio(&dir.path().join("take-two.Wav"));
+        write_audio(&dir.path().join("take-three.wav"));
 
         let report = scan(dir.path(), &ScanOptions::new()).expect("scan");
 

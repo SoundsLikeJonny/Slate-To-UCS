@@ -2,7 +2,20 @@
 type: fixed
 ---
 
-Fix the three failures the first CI run reported on the plan branch.
+Fix the three failures the second CI run reported on the plan branch.
+
+- `extension_match_is_case_insensitive` wrote `TAKE.WAV`, `take.Wav` and `take.wav` into one
+  directory, which collide into a single file on a case-insensitive filesystem such as macOS APFS,
+  so the scan found one file instead of three. The three names now differ in the stem as well as
+  the extension, which still proves case-insensitive extension matching on every platform.
+- `slate-cli` failed `clippy -D warnings` on Windows with `config` and `write_wav` never used,
+  because the tests that call them are now `#[cfg(unix)]`. Both helpers carry the same gate.
+- The desktop shell has its own lockfile at `apps/desktop/src-tauri/Cargo.lock`, which still pinned
+  `serde` 1.0.229 and `serde_json` 1.0.154 and so still failed `cargo deny check advisories`.
+  Updated to `serde` 1.0.230 and `serde_json` 1.0.157.
+- `process::tests::dropping_the_handle_kills_the_process` was flaky with `ETXTBSY` and used a fixed
+  three-second sleep. It now writes its script through a child `sh`, as the `slate-cli` helpers do,
+  and polls for the child to be reaped against a deadline instead of sleeping.
 
 - `slate-audio` scanned directories in `read_dir` order through a LIFO stack, so which of two
   paths was reported as the symlink loop depended on the filesystem. The walk now sorts each

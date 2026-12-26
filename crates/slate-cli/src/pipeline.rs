@@ -601,6 +601,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     fn config(binary: &Path) -> WhisperConfig {
         WhisperConfig {
             binary: binary.to_path_buf(),

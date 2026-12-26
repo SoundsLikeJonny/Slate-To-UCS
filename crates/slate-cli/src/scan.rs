@@ -683,6 +683,7 @@ mod tests {
             .collect())
     }
 
+    #[cfg(unix)]
     fn write_wav(path: &Path, frames: usize) {
         let buffer = AudioBuffer::new(16_000, 1, vec![0.0; frames]).expect("buffer");
         std::fs::write(path, slate_audio::encode_pcm16(&buffer)).expect("wav");
