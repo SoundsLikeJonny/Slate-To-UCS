@@ -39,7 +39,10 @@ pub use scan::{
     has_audio_magic, scan, ScanOptions, ScanReport, SkipReason, SkippedEntry, UnreadableDirectory,
     AUDIO_EXTENSIONS, DEFAULT_MAX_DEPTH,
 };
-pub use wav::{decode_file, encode_pcm16, parse, write_pcm16, BwfMetadata, TakeInfo, WavFile};
+pub use wav::{
+    chunk_list, decode_file, encode_pcm16, parse, write_pcm16, BwfMetadata, Chunk, CuePoint,
+    InfoEntry, IxmlMetadata, SampleLoop, SampleMetadata, TakeInfo, WavFile,
+};
 
 /// The rate Whisper models are trained on, and the only rate the transcriber accepts.
 pub const TRANSCRIPTION_RATE: u32 = 16_000;

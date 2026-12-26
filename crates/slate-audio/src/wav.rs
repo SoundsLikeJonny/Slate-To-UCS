@@ -20,9 +20,17 @@ const FORMAT_FLOAT: u16 = 0x0003;
 const FORMAT_EXTENSIBLE: u16 = 0xFFFE;
 /// The size the `bext` chunk must reach before the time reference is readable.
 const BEXT_MIN_LEN: usize = 348;
+/// The fixed part of a `bext` chunk, before the coding history.
+const BEXT_HEADER_LEN: usize = 602;
+/// Bytes per `cue ` entry.
+const CUE_ENTRY_LEN: usize = 24;
+/// The fixed part of a `smpl` chunk, before its loop list.
+const SMPL_HEADER_LEN: usize = 36;
+/// Bytes per `smpl` loop entry.
+const SAMPLE_LOOP_LEN: usize = 24;
 
 /// The Broadcast Wave fields the review UI shows and the exporter copies.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BwfMetadata {
     /// `bext` description, which field recorders fill with the slate.
     pub description: String,
@@ -36,18 +44,217 @@ pub struct BwfMetadata {
     pub origination_time: String,
     /// Sample offset since midnight, the BWF time reference.
     pub time_reference: u64,
+    /// The `bext` version, 1 or 2 for the loudness fields.
+    pub version: u16,
+    /// The 64-byte SMPTE UMID, all zero when the recorder wrote none.
+    pub umid: [u8; 64],
+    /// Integrated loudness in hundredths of an LU, from `bext` version 2.
+    pub loudness_value: i16,
+    /// Loudness range in hundredths of an LU.
+    pub loudness_range: i16,
+    /// Maximum true peak level in hundredths of a dBTP.
+    pub max_true_peak_level: i16,
+    /// Maximum momentary loudness in hundredths of an LUFS.
+    pub max_momentary_loudness: i16,
+    /// Maximum short-term loudness in hundredths of an LUFS.
+    pub max_short_term_loudness: i16,
+    /// The recorder's coding history, one `A=` line per encode.
+    pub coding_history: String,
+}
+
+impl Default for BwfMetadata {
+    fn default() -> Self {
+        Self {
+            description: String::new(),
+            originator: String::new(),
+            originator_reference: String::new(),
+            origination_date: String::new(),
+            origination_time: String::new(),
+            time_reference: 0,
+            version: 0,
+            umid: [0; 64],
+            loudness_value: 0,
+            loudness_range: 0,
+            max_true_peak_level: 0,
+            max_momentary_loudness: 0,
+            max_short_term_loudness: 0,
+            coding_history: String::new(),
+        }
+    }
 }
 
 impl BwfMetadata {
     /// Whether every field is empty, which means the chunk carried nothing useful.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.description.is_empty()
-            && self.originator.is_empty()
-            && self.originator_reference.is_empty()
-            && self.origination_date.is_empty()
-            && self.origination_time.is_empty()
-            && self.time_reference == 0
+        *self == Self::default()
+    }
+
+    /// Serialise the chunk body, including the coding history when there is one.
+    ///
+    /// Text fields are truncated on a character boundary at their fixed width, so a
+    /// description longer than 256 bytes loses its tail rather than producing invalid UTF-8.
+    #[must_use]
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = vec![0_u8; BEXT_HEADER_LEN];
+        write_field(&mut out[0..256], &self.description);
+        write_field(&mut out[256..288], &self.originator);
+        write_field(&mut out[288..320], &self.originator_reference);
+        write_field(&mut out[320..330], &self.origination_date);
+        write_field(&mut out[330..338], &self.origination_time);
+        out[338..346].copy_from_slice(&self.time_reference.to_le_bytes());
+        out[346..348].copy_from_slice(&self.version.to_le_bytes());
+        out[348..412].copy_from_slice(&self.umid);
+        out[412..414].copy_from_slice(&self.loudness_value.to_le_bytes());
+        out[414..416].copy_from_slice(&self.loudness_range.to_le_bytes());
+        out[416..418].copy_from_slice(&self.max_true_peak_level.to_le_bytes());
+        out[418..420].copy_from_slice(&self.max_momentary_loudness.to_le_bytes());
+        out[420..422].copy_from_slice(&self.max_short_term_loudness.to_le_bytes());
+        out.extend_from_slice(self.coding_history.as_bytes());
+        out
+    }
+}
+
+/// The iXML fields a recorder writes beside the `bext` slate.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IxmlMetadata {
+    /// `<PROJECT>`, the production name.
+    pub project: Option<String>,
+    /// `<SCENE>`, the scene or location identifier.
+    pub scene: Option<String>,
+    /// `<TAKE>`, the take number as written.
+    pub take: Option<String>,
+    /// `<NOTE>`, the free-text note.
+    pub note: Option<String>,
+    /// `<CIRCLED>`, whether the recordist marked the take as a keeper.
+    pub circled: Option<bool>,
+    /// `<FILE_UID>`, the recorder's own unique file identifier.
+    pub file_uid: Option<String>,
+    /// `<TIMECODE_RATE>`, the timecode frame rate as written.
+    pub timecode_rate: Option<String>,
+    /// The chunk text exactly as it was read, so a rewrite keeps elements this crate
+    /// does not model.
+    pub raw: String,
+}
+
+impl IxmlMetadata {
+    /// The chunk text with one element's text replaced, adding the element when absent.
+    ///
+    /// Everything outside the element is left byte for byte, which is what keeps a
+    /// recorder's own elements alive across a rewrite.
+    #[must_use]
+    pub fn with_element(&self, tag: &str, value: &str) -> String {
+        let open = format!("<{tag}>");
+        let close = format!("</{tag}>");
+        if let Some(start) = self.raw.find(&open) {
+            let after = start + open.len();
+            if let Some(end) = self.raw[after..].find(&close) {
+                let mut out = String::with_capacity(self.raw.len() + value.len());
+                out.push_str(&self.raw[..after]);
+                out.push_str(value);
+                out.push_str(&self.raw[after + end..]);
+                return out;
+            }
+        }
+        let element = format!("{open}{value}{close}");
+        match self.raw.find("</BWFXML>") {
+            Some(at) => {
+                let mut out = String::with_capacity(self.raw.len() + element.len());
+                out.push_str(&self.raw[..at]);
+                out.push_str(&element);
+                out.push_str(&self.raw[at..]);
+                out
+            }
+            None => format!("{}{element}", self.raw),
+        }
+    }
+}
+
+/// One `LIST/INFO` entry, such as `INAM` for the title or `ICMT` for a comment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InfoEntry {
+    /// The four-byte entry identifier.
+    pub id: [u8; 4],
+    /// The entry text, trimmed of its NUL padding.
+    pub text: String,
+}
+
+/// One `cue ` point, which a recorder writes where a take starts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CuePoint {
+    /// The cue identifier, unique within the chunk.
+    pub id: u32,
+    /// The cue's position in play order.
+    pub position: u32,
+    /// The `data` chunk the cue refers to.
+    pub data_chunk_id: [u8; 4],
+    /// The byte offset of the chunk the cue refers to.
+    pub chunk_start: u32,
+    /// The byte offset of the block within that chunk.
+    pub block_start: u32,
+    /// The sample offset within the block.
+    pub sample_offset: u32,
+}
+
+/// One loop in a `smpl` chunk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampleLoop {
+    /// The `cue ` point the loop starts at.
+    pub cue_point_id: u32,
+    /// The loop type, zero for a forward loop.
+    pub kind: u32,
+    /// The first sample of the loop.
+    pub start: u32,
+    /// The last sample of the loop.
+    pub end: u32,
+    /// The fractional sample position, in 1/2^32 samples.
+    pub fraction: u32,
+    /// How many times to repeat, zero meaning forever.
+    pub play_count: u32,
+}
+
+/// The `smpl` chunk, which a sampler reads for its root note and loops.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SampleMetadata {
+    /// The MIDI manufacturer identifier.
+    pub manufacturer: u32,
+    /// The manufacturer's product identifier.
+    pub product: u32,
+    /// The sample period in nanoseconds.
+    pub sample_period: u32,
+    /// The MIDI note the sample is pitched at.
+    pub unity_note: u32,
+    /// The pitch fraction in 1/2^32 semitones.
+    pub pitch_fraction: u32,
+    /// The SMPTE format the offset is expressed in.
+    pub smpte_format: u32,
+    /// The SMPTE offset.
+    pub smpte_offset: u32,
+    /// The loops the chunk declares.
+    pub loops: Vec<SampleLoop>,
+}
+
+/// One chunk as it appears in the file, in file order.
+///
+/// The payload is located rather than copied: a decode already holds the whole file, and a
+/// second copy of every `data` chunk would double peak memory on a field recording.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chunk {
+    /// The four-byte chunk identifier.
+    pub id: [u8; 4],
+    /// Byte offset of the payload within the file.
+    pub offset: usize,
+    /// Payload length in bytes, excluding the pad byte an odd length implies.
+    pub len: usize,
+}
+
+impl Chunk {
+    /// The payload bytes, or an empty slice when the range falls outside `bytes`.
+    #[must_use]
+    pub fn payload<'a>(&self, bytes: &'a [u8]) -> &'a [u8] {
+        let end = self.offset.saturating_add(self.len).min(bytes.len());
+        let start = self.offset.min(end);
+        &bytes[start..end]
     }
 }
 
@@ -77,6 +284,16 @@ pub struct WavFile {
     pub bits_per_sample: Option<u16>,
     /// The `bext` fields, when the file has a readable chunk.
     pub bwf: Option<BwfMetadata>,
+    /// The iXML fields, when the file has a readable chunk.
+    pub ixml: Option<IxmlMetadata>,
+    /// The `LIST/INFO` entries, in file order.
+    pub info: Vec<InfoEntry>,
+    /// The `cue ` points, in file order.
+    pub cues: Vec<CuePoint>,
+    /// The `smpl` fields, when the file has a readable chunk.
+    pub smpl: Option<SampleMetadata>,
+    /// Every chunk in the file, in order, including ones this crate does not model.
+    pub chunks: Vec<Chunk>,
     /// The channel arrangement the `fmt ` chunk declares.
     pub layout: ChannelLayout,
     /// One entry per take, empty for a single-take file with no take list.
@@ -106,6 +323,80 @@ impl WavFile {
 /// into whole takes, and the format and shape variants of [`AudioError`] for a file this
 /// decoder cannot represent.
 pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
+    let chunks = chunk_list(bytes)?;
+    let is_rf64 = bytes.starts_with(b"RF64");
+
+    let mut format: Option<Format> = None;
+    let mut data_chunks: Vec<&[u8]> = Vec::new();
+    let mut bwf: Option<BwfMetadata> = None;
+    let mut ixml: Option<IxmlMetadata> = None;
+    let mut ixml_body: Option<&[u8]> = None;
+    let mut info: Vec<InfoEntry> = Vec::new();
+    let mut cues: Vec<CuePoint> = Vec::new();
+    let mut smpl: Option<SampleMetadata> = None;
+    let mut ds64: Option<Ds64> = None;
+
+    for chunk in &chunks {
+        let body = chunk.payload(bytes);
+        match &chunk.id {
+            b"ds64" => ds64 = Some(Ds64::parse(body)?),
+            b"fmt " => format = Some(Format::parse(body)?),
+            b"bext" => bwf = Some(parse_bext(body)),
+            b"iXML" => {
+                ixml_body = Some(body);
+                ixml = Some(parse_ixml(body));
+            }
+            b"LIST" => info.extend(parse_list_info(body)),
+            b"cue " => cues = parse_cues(body),
+            b"smpl" => smpl = Some(parse_smpl(body)),
+            b"data" => data_chunks.push(body),
+            _ => {}
+        }
+    }
+
+    if is_rf64 && ds64.is_none() {
+        return Err(AudioError::Rf64WithoutDs64);
+    }
+    let format = format.ok_or(AudioError::MissingChunk("fmt "))?;
+    let Some(first) = data_chunks.first().copied() else {
+        return Err(AudioError::MissingChunk("data"));
+    };
+
+    let take_list = ixml_body.map(parse_ixml_takes).unwrap_or_default();
+    let (audio, takes) = if data_chunks.len() > 1 {
+        decode_polywav(&format, &data_chunks, &take_list)?
+    } else {
+        let audio = format.decode(first)?;
+        let takes = take_list_takes(&take_list, audio.frames());
+        (audio, takes)
+    };
+
+    Ok(WavFile {
+        audio,
+        bits_per_sample: Some(format.bits),
+        bwf,
+        ixml,
+        info,
+        cues,
+        smpl,
+        chunks,
+        layout: format.layout(),
+        takes,
+    })
+}
+
+/// List every chunk in a RIFF or RF64 container, in file order, without decoding audio.
+///
+/// This is the walker [`parse`] and the metadata writer share: a rewrite needs the chunk
+/// table and the payload offsets, and decoding a gigabyte of samples to move a `bext`
+/// field would be both slower and a new way to fail.
+///
+/// # Errors
+///
+/// Returns [`AudioError::NotRiff`] or [`AudioError::NotWave`] for a foreign container,
+/// [`AudioError::Truncated`] when a chunk overruns the file, and
+/// [`AudioError::Rf64WithoutDs64`] when an RF64 file needs a 64-bit size it never declared.
+pub fn chunk_list(bytes: &[u8]) -> Result<Vec<Chunk>, AudioError> {
     let mut reader = Reader::new(bytes);
     let magic = reader.take_array::<4>("RIFF")?;
     let is_rf64 = match &magic {
@@ -119,80 +410,45 @@ pub fn parse(bytes: &[u8]) -> Result<WavFile, AudioError> {
         return Err(AudioError::NotWave(form));
     }
 
-    let mut format: Option<Format> = None;
-    let mut data_chunks: Vec<&[u8]> = Vec::new();
-    let mut bwf: Option<BwfMetadata> = None;
-    let mut ixml: Option<&[u8]> = None;
+    let mut chunks = Vec::new();
     let mut ds64: Option<Ds64> = None;
-
     while reader.remaining() >= 8 {
         let id = reader.take_array::<4>("chunk")?;
         let declared = reader.u32("chunk")?;
-        let size = usize::try_from(declared).unwrap_or(usize::MAX);
-
-        match &id {
-            b"ds64" => {
-                let body = reader.chunk_body("ds64", size)?;
-                ds64 = Some(Ds64::parse(body)?);
-                continue;
-            }
-            b"fmt " => {
-                let body = reader.chunk_body("fmt ", size)?;
-                format = Some(Format::parse(body)?);
-                continue;
-            }
-            b"bext" => {
-                let body = reader.chunk_body("bext", size)?;
-                bwf = Some(parse_bext(body));
-                continue;
-            }
-            b"iXML" => {
-                let body = reader.chunk_body("iXML", size)?;
-                ixml = Some(body);
-                continue;
-            }
-            b"data" => {
-                let effective = if is_rf64 && declared == u32::MAX {
-                    ds64.map_or(0, |d| d.data_size)
-                } else {
-                    u64::from(declared)
-                };
-                let body =
-                    reader.chunk_body("data", usize::try_from(effective).unwrap_or(usize::MAX))?;
-                data_chunks.push(body);
-                continue;
-            }
-            _ => {
-                reader.skip_chunk("chunk", size)?;
-                continue;
-            }
+        let len = if is_rf64 && declared == u32::MAX {
+            let size = ds64.ok_or(AudioError::Rf64WithoutDs64)?.data_size;
+            usize::try_from(size).unwrap_or(usize::MAX)
+        } else {
+            usize::try_from(declared).unwrap_or(usize::MAX)
+        };
+        let offset = reader.position;
+        let body = reader.chunk_body(chunk_name(&id), len)?;
+        if &id == b"ds64" {
+            ds64 = Some(Ds64::parse(body)?);
         }
+        chunks.push(Chunk {
+            id,
+            offset,
+            len: body.len(),
+        });
     }
+    Ok(chunks)
+}
 
-    if is_rf64 && ds64.is_none() {
-        return Err(AudioError::Rf64WithoutDs64);
+/// The name a chunk is reported under in an error, so a truncated `data` chunk still says
+/// `data` rather than `chunk`.
+fn chunk_name(id: &[u8; 4]) -> &'static str {
+    match id {
+        b"fmt " => "fmt ",
+        b"data" => "data",
+        b"bext" => "bext",
+        b"iXML" => "iXML",
+        b"ds64" => "ds64",
+        b"LIST" => "LIST",
+        b"cue " => "cue ",
+        b"smpl" => "smpl",
+        _ => "chunk",
     }
-    let format = format.ok_or(AudioError::MissingChunk("fmt "))?;
-    let Some(first) = data_chunks.first().copied() else {
-        return Err(AudioError::MissingChunk("data"));
-    };
-
-    let take_list = ixml.map(parse_ixml_takes).unwrap_or_default();
-    let (audio, takes) = if data_chunks.len() > 1 {
-        decode_polywav(&format, &data_chunks, &take_list)?
-    } else {
-        let audio = format.decode(first)?;
-        let takes = take_list_takes(&take_list, audio.frames());
-        (audio, takes)
-    };
-
-    Ok(WavFile {
-        audio,
-        bits_per_sample: Some(format.bits),
-        bwf,
-        layout: format.layout(),
-        takes,
-    })
 }
 
 /// Decode a WAV, BWF or RF64 file from disk.
@@ -351,7 +607,7 @@ fn decode_sample(tag: u16, bits: u16, bytes: &[u8]) -> f32 {
     }
 }
 
-/// Read the fixed `bext` fields, trimming the NUL and space padding recorders leave behind.
+/// Read the `bext` fields, trimming the NUL and space padding recorders leave behind.
 fn parse_bext(body: &[u8]) -> BwfMetadata {
     let field = |range: std::ops::Range<usize>| -> String {
         let end = range.end.min(body.len());
@@ -365,6 +621,11 @@ fn parse_bext(body: &[u8]) -> BwfMetadata {
             .unwrap_or_default()
     };
 
+    let mut umid = [0_u8; 64];
+    if body.len() >= 412 {
+        umid.copy_from_slice(&body[348..412]);
+    }
+
     BwfMetadata {
         description: field(0..256),
         originator: field(256..288),
@@ -372,11 +633,172 @@ fn parse_bext(body: &[u8]) -> BwfMetadata {
         origination_date: field(320..330),
         origination_time: field(330..338),
         time_reference: if body.len() >= BEXT_MIN_LEN {
-            u64::from_le_bytes(body[338..346].try_into().unwrap_or([0; 8]))
+            le_u64(body, 338)
         } else {
             0
         },
+        version: le_u16(body, 346),
+        umid,
+        loudness_value: le_i16(body, 412),
+        loudness_range: le_i16(body, 414),
+        max_true_peak_level: le_i16(body, 416),
+        max_momentary_loudness: le_i16(body, 418),
+        max_short_term_loudness: le_i16(body, 420),
+        coding_history: if body.len() > BEXT_HEADER_LEN {
+            String::from_utf8_lossy(&body[BEXT_HEADER_LEN..])
+                .trim_end_matches(['\0', ' '])
+                .to_string()
+        } else {
+            String::new()
+        },
     }
+}
+
+/// Read the iXML fields this crate models, keeping the chunk text for a rewrite.
+fn parse_ixml(body: &[u8]) -> IxmlMetadata {
+    let raw = String::from_utf8_lossy(body).into_owned();
+    let scalars = without_take_list(&raw);
+    IxmlMetadata {
+        project: tag_text(&scalars, "PROJECT").map(str::to_string),
+        scene: tag_text(&scalars, "SCENE").map(str::to_string),
+        take: tag_text(&scalars, "TAKE").map(str::to_string),
+        note: tag_text(&scalars, "NOTE").map(str::to_string),
+        circled: tag_text(&scalars, "CIRCLED").map(|value| value.eq_ignore_ascii_case("true")),
+        file_uid: tag_text(&scalars, "FILE_UID").map(str::to_string),
+        timecode_rate: tag_text(&scalars, "TIMECODE_RATE").map(str::to_string),
+        raw,
+    }
+}
+
+/// The chunk text with the take list removed, so a `<TAKE>` element inside it is not read
+/// as the scene's take number.
+fn without_take_list(raw: &str) -> String {
+    let Some(start) = raw.find("<TAKE_LIST>") else {
+        return raw.to_string();
+    };
+    let Some(end) = raw[start..].find("</TAKE_LIST>") else {
+        return raw[..start].to_string();
+    };
+    let mut out = String::with_capacity(raw.len());
+    out.push_str(&raw[..start]);
+    out.push_str(&raw[start + end + "</TAKE_LIST>".len()..]);
+    out
+}
+
+/// Read the entries of a `LIST` chunk whose form type is `INFO`.
+///
+/// Any other `LIST` form, such as the `adtl` labels a DAW writes, is left to the raw chunk
+/// table rather than guessed at here.
+fn parse_list_info(body: &[u8]) -> Vec<InfoEntry> {
+    if body.len() < 4 || &body[0..4] != b"INFO" {
+        return Vec::new();
+    }
+    let mut entries = Vec::new();
+    let mut rest = &body[4..];
+    while rest.len() >= 8 {
+        let id = [rest[0], rest[1], rest[2], rest[3]];
+        let size = le_u32(rest, 4) as usize;
+        let end = 8_usize.saturating_add(size);
+        if end > rest.len() {
+            break;
+        }
+        entries.push(InfoEntry {
+            id,
+            text: String::from_utf8_lossy(&rest[8..end])
+                .trim_end_matches(['\0', ' '])
+                .to_string(),
+        });
+        rest = &rest[(end + size % 2).min(rest.len())..];
+    }
+    entries
+}
+
+/// Read the `cue ` points, ignoring any entry the chunk is too short to hold.
+fn parse_cues(body: &[u8]) -> Vec<CuePoint> {
+    let declared = le_u32(body, 0) as usize;
+    let available = body.len().saturating_sub(4) / CUE_ENTRY_LEN;
+    (0..declared.min(available))
+        .map(|position| {
+            let entry = &body[4 + position * CUE_ENTRY_LEN..4 + (position + 1) * CUE_ENTRY_LEN];
+            CuePoint {
+                id: le_u32(entry, 0),
+                position: le_u32(entry, 4),
+                data_chunk_id: [entry[8], entry[9], entry[10], entry[11]],
+                chunk_start: le_u32(entry, 12),
+                block_start: le_u32(entry, 16),
+                sample_offset: le_u32(entry, 20),
+            }
+        })
+        .collect()
+}
+
+/// Read the `smpl` chunk, ignoring any loop the chunk is too short to hold.
+fn parse_smpl(body: &[u8]) -> SampleMetadata {
+    let declared = le_u32(body, 28) as usize;
+    let available = body.len().saturating_sub(SMPL_HEADER_LEN) / SAMPLE_LOOP_LEN;
+    let loops = (0..declared.min(available))
+        .map(|position| {
+            let at = SMPL_HEADER_LEN + position * SAMPLE_LOOP_LEN;
+            let entry = &body[at..at + SAMPLE_LOOP_LEN];
+            SampleLoop {
+                cue_point_id: le_u32(entry, 0),
+                kind: le_u32(entry, 4),
+                start: le_u32(entry, 8),
+                end: le_u32(entry, 12),
+                fraction: le_u32(entry, 16),
+                play_count: le_u32(entry, 20),
+            }
+        })
+        .collect();
+    SampleMetadata {
+        manufacturer: le_u32(body, 0),
+        product: le_u32(body, 4),
+        sample_period: le_u32(body, 8),
+        unity_note: le_u32(body, 12),
+        pitch_fraction: le_u32(body, 16),
+        smpte_format: le_u32(body, 20),
+        smpte_offset: le_u32(body, 24),
+        loops,
+    }
+}
+
+/// Read a little-endian `u16` at `at`, or zero when the body is too short to hold it.
+fn le_u16(body: &[u8], at: usize) -> u16 {
+    body.get(at..at + 2)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map_or(0, u16::from_le_bytes)
+}
+
+/// Read a little-endian `i16` at `at`, or zero when the body is too short to hold it.
+fn le_i16(body: &[u8], at: usize) -> i16 {
+    body.get(at..at + 2)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map_or(0, i16::from_le_bytes)
+}
+
+/// Read a little-endian `u32` at `at`, or zero when the body is too short to hold it.
+fn le_u32(body: &[u8], at: usize) -> u32 {
+    body.get(at..at + 4)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map_or(0, u32::from_le_bytes)
+}
+
+/// Read a little-endian `u64` at `at`, or zero when the body is too short to hold it.
+fn le_u64(body: &[u8], at: usize) -> u64 {
+    body.get(at..at + 8)
+        .and_then(|bytes| bytes.try_into().ok())
+        .map_or(0, u64::from_le_bytes)
+}
+
+/// Copy text into a fixed-width field, truncating on a character boundary and leaving the
+/// rest NUL.
+fn write_field(dest: &mut [u8], text: &str) {
+    let mut end = text.len().min(dest.len());
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    dest[..end].copy_from_slice(&text.as_bytes()[..end]);
+    dest[end..].fill(0);
 }
 
 /// Decode a file whose channels are split across several `data` chunks.
@@ -546,10 +968,6 @@ impl<'a> Reader<'a> {
             self.position += 1;
         }
         Ok(body)
-    }
-
-    fn skip_chunk(&mut self, chunk: &'static str, len: usize) -> Result<(), AudioError> {
-        self.chunk_body(chunk, len).map(|_| ())
     }
 }
 
@@ -1290,5 +1708,456 @@ mod tests {
             }
             other => panic!("expected Io, got {other:?}"),
         }
+    }
+
+    /// A `bext` body with every field this crate models filled in.
+    fn full_bext() -> BwfMetadata {
+        BwfMetadata {
+            description: "EXT alley, bin lid".to_string(),
+            originator: "Sound Devices".to_string(),
+            originator_reference: "MIXPRE10_0001".to_string(),
+            origination_date: "2026-12-01".to_string(),
+            origination_time: "14:02:07".to_string(),
+            time_reference: 86_400 * 48_000,
+            version: 2,
+            umid: [7; 64],
+            loudness_value: -2_300,
+            loudness_range: 640,
+            max_true_peak_level: -120,
+            max_momentary_loudness: -1_800,
+            max_short_term_loudness: -1_950,
+            coding_history: "A=PCM,F=48000,W=24,M=stereo\r\n".to_string(),
+        }
+    }
+
+    #[test]
+    fn a_bext_chunk_round_trips_through_its_writer() {
+        let metadata = full_bext();
+
+        let read = parse_bext(&metadata.to_bytes());
+
+        assert_eq!(read, metadata);
+    }
+
+    #[test]
+    fn a_written_bext_declares_its_fixed_header() {
+        let bytes = BwfMetadata::default().to_bytes();
+
+        assert_eq!(bytes.len(), BEXT_HEADER_LEN);
+        assert!(bytes.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn a_written_coding_history_follows_the_fixed_header() {
+        let bytes = full_bext().to_bytes();
+
+        assert_eq!(
+            &bytes[BEXT_HEADER_LEN..],
+            b"A=PCM,F=48000,W=24,M=stereo\r\n"
+        );
+    }
+
+    #[test]
+    fn a_field_longer_than_its_width_is_truncated_on_a_character_boundary() {
+        let mut dest = [0_u8; 3];
+
+        write_field(&mut dest, "ab\u{00e9}");
+
+        assert_eq!(&dest, b"ab\0");
+    }
+
+    #[test]
+    fn a_field_shorter_than_its_width_leaves_the_rest_nul() {
+        let mut dest = [0xFF_u8; 4];
+
+        write_field(&mut dest, "ab");
+
+        assert_eq!(&dest, b"ab\0\0");
+    }
+
+    #[test]
+    fn a_full_bext_is_not_empty_and_a_default_one_is() {
+        assert!(!full_bext().is_empty());
+        assert!(BwfMetadata::default().is_empty());
+    }
+
+    #[test]
+    fn a_bext_loudness_field_is_read_as_a_signed_value() {
+        let metadata = parse_bext(&full_bext().to_bytes());
+
+        assert_eq!(metadata.loudness_value, -2_300);
+        assert_eq!(metadata.max_true_peak_level, -120);
+        assert_eq!(metadata.umid, [7; 64]);
+        assert_eq!(metadata.version, 2);
+    }
+
+    #[test]
+    fn an_ixml_chunk_reports_its_scalar_fields() {
+        let ixml = b"<BWFXML><PROJECT>Night Shift</PROJECT><SCENE>12A</SCENE>\
+                     <TAKE>3</TAKE><NOTE>door only</NOTE><CIRCLED>TRUE</CIRCLED>\
+                     <FILE_UID>ABC123</FILE_UID><TIMECODE_RATE>25</TIMECODE_RATE></BWFXML>";
+
+        let metadata = parse_ixml(ixml);
+
+        assert_eq!(metadata.project.as_deref(), Some("Night Shift"));
+        assert_eq!(metadata.scene.as_deref(), Some("12A"));
+        assert_eq!(metadata.take.as_deref(), Some("3"));
+        assert_eq!(metadata.note.as_deref(), Some("door only"));
+        assert_eq!(metadata.circled, Some(true));
+        assert_eq!(metadata.file_uid.as_deref(), Some("ABC123"));
+        assert_eq!(metadata.timecode_rate.as_deref(), Some("25"));
+        assert_eq!(metadata.raw, String::from_utf8_lossy(ixml));
+    }
+
+    #[test]
+    fn a_take_list_element_is_not_read_as_the_scene_take() {
+        let ixml = b"<BWFXML><TAKE>7</TAKE><TAKE_LIST><TAKE><NAME>Boom</NAME></TAKE>\
+                     </TAKE_LIST></BWFXML>";
+
+        let metadata = parse_ixml(ixml);
+
+        assert_eq!(metadata.take.as_deref(), Some("7"));
+    }
+
+    #[test]
+    fn an_unterminated_take_list_is_dropped_from_the_scalar_fields() {
+        let stripped = without_take_list("<BWFXML><SCENE>1</SCENE><TAKE_LIST><TAKE>");
+
+        assert_eq!(stripped, "<BWFXML><SCENE>1</SCENE>");
+    }
+
+    #[test]
+    fn a_chunk_without_a_take_list_is_returned_unchanged() {
+        let raw = "<BWFXML><SCENE>1</SCENE></BWFXML>";
+
+        assert_eq!(without_take_list(raw), raw);
+    }
+
+    #[test]
+    fn a_circled_flag_that_is_not_true_is_false() {
+        let metadata = parse_ixml(b"<BWFXML><CIRCLED>FALSE</CIRCLED></BWFXML>");
+
+        assert_eq!(metadata.circled, Some(false));
+    }
+
+    #[test]
+    fn with_element_replaces_an_existing_element_and_keeps_the_rest() {
+        let metadata = parse_ixml(b"<BWFXML><SCENE>12A</SCENE><NOTE>x</NOTE></BWFXML>");
+
+        let updated = metadata.with_element("SCENE", "14B");
+
+        assert_eq!(updated, "<BWFXML><SCENE>14B</SCENE><NOTE>x</NOTE></BWFXML>");
+    }
+
+    #[test]
+    fn with_element_adds_a_missing_element_before_the_root_close() {
+        let metadata = parse_ixml(b"<BWFXML><SCENE>12A</SCENE></BWFXML>");
+
+        let updated = metadata.with_element("NOTE", "door");
+
+        assert_eq!(
+            updated,
+            "<BWFXML><SCENE>12A</SCENE><NOTE>door</NOTE></BWFXML>"
+        );
+    }
+
+    #[test]
+    fn with_element_appends_when_there_is_no_root_close() {
+        let metadata = parse_ixml(b"<SCENE>12A</SCENE>");
+
+        let updated = metadata.with_element("NOTE", "door");
+
+        assert_eq!(updated, "<SCENE>12A</SCENE><NOTE>door</NOTE>");
+    }
+
+    #[test]
+    fn with_element_appends_when_the_element_is_unterminated() {
+        let metadata = parse_ixml(b"<BWFXML><SCENE>12A");
+
+        let updated = metadata.with_element("SCENE", "14B");
+
+        assert_eq!(updated, "<BWFXML><SCENE>12A<SCENE>14B</SCENE>");
+    }
+
+    #[test]
+    fn a_list_info_chunk_reports_its_entries() {
+        let mut body = Vec::from(*b"INFO");
+        for (id, text) in [(*b"INAM", "Take 3"), (*b"ICMT", "door slam")] {
+            body.extend_from_slice(&id);
+            body.extend_from_slice(&(text.len() as u32).to_le_bytes());
+            body.extend_from_slice(text.as_bytes());
+            if text.len() % 2 == 1 {
+                body.push(0);
+            }
+        }
+
+        let entries = parse_list_info(&body);
+
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].id, *b"INAM");
+        assert_eq!(entries[0].text, "Take 3");
+        assert_eq!(entries[1].id, *b"ICMT");
+        assert_eq!(entries[1].text, "door slam");
+    }
+
+    #[test]
+    fn a_list_chunk_with_another_form_type_is_not_read_as_info() {
+        let mut body = Vec::from(*b"adtl");
+        body.extend_from_slice(b"labl");
+        body.extend_from_slice(&0_u32.to_le_bytes());
+
+        assert!(parse_list_info(&body).is_empty());
+    }
+
+    #[test]
+    fn a_list_chunk_shorter_than_its_form_type_is_not_read_as_info() {
+        assert!(parse_list_info(b"IN").is_empty());
+    }
+
+    #[test]
+    fn an_info_entry_that_overruns_the_chunk_is_ignored() {
+        let mut body = Vec::from(*b"INFO");
+        body.extend_from_slice(b"INAM");
+        body.extend_from_slice(&99_u32.to_le_bytes());
+        body.extend_from_slice(b"short");
+
+        assert!(parse_list_info(&body).is_empty());
+    }
+
+    #[test]
+    fn a_cue_chunk_reports_its_points() {
+        let mut body = 1_u32.to_le_bytes().to_vec();
+        body.extend_from_slice(&7_u32.to_le_bytes());
+        body.extend_from_slice(&0_u32.to_le_bytes());
+        body.extend_from_slice(b"data");
+        body.extend_from_slice(&0_u32.to_le_bytes());
+        body.extend_from_slice(&0_u32.to_le_bytes());
+        body.extend_from_slice(&48_000_u32.to_le_bytes());
+
+        let cues = parse_cues(&body);
+
+        assert_eq!(cues.len(), 1);
+        assert_eq!(cues[0].id, 7);
+        assert_eq!(cues[0].data_chunk_id, *b"data");
+        assert_eq!(cues[0].sample_offset, 48_000);
+    }
+
+    #[test]
+    fn a_cue_chunk_shorter_than_its_count_is_ignored() {
+        let mut body = 4_u32.to_le_bytes().to_vec();
+        body.extend_from_slice(&[0_u8; CUE_ENTRY_LEN]);
+
+        assert_eq!(parse_cues(&body).len(), 1);
+    }
+
+    #[test]
+    fn a_smpl_chunk_reports_its_loop() {
+        let mut body = Vec::new();
+        for value in [1_u32, 2, 20_833, 60, 0, 0, 0, 1, 0] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        for value in [7_u32, 0, 0, 47_999, 0, 0] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let smpl = parse_smpl(&body);
+
+        assert_eq!(smpl.manufacturer, 1);
+        assert_eq!(smpl.unity_note, 60);
+        assert_eq!(smpl.sample_period, 20_833);
+        assert_eq!(smpl.loops.len(), 1);
+        assert_eq!(smpl.loops[0].cue_point_id, 7);
+        assert_eq!(smpl.loops[0].end, 47_999);
+    }
+
+    #[test]
+    fn a_smpl_chunk_shorter_than_its_header_has_no_loops() {
+        let smpl = parse_smpl(b"short");
+
+        assert!(smpl.loops.is_empty());
+        assert_eq!(smpl.unity_note, 0);
+    }
+
+    #[test]
+    fn a_smpl_loop_that_overruns_the_chunk_is_ignored() {
+        let mut body = Vec::new();
+        for value in [0_u32, 0, 0, 0, 0, 0, 0, 9, 0] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+
+        assert!(parse_smpl(&body).loops.is_empty());
+    }
+
+    #[test]
+    fn the_chunk_list_keeps_every_chunk_in_file_order() {
+        let bytes = assemble(&[
+            (*b"fmt ", fmt_body(1, 8_000, 16)),
+            (*b"junk", vec![1, 2, 3]),
+            (*b"data", vec![0, 0]),
+        ]);
+
+        let chunks = chunk_list(&bytes).expect("listed");
+
+        let ids: Vec<[u8; 4]> = chunks.iter().map(|chunk| chunk.id).collect();
+        assert_eq!(ids, vec![*b"fmt ", *b"junk", *b"data"]);
+        assert_eq!(chunks[1].len, 3);
+        assert_eq!(chunks[1].payload(&bytes), &[1, 2, 3]);
+        assert_eq!(chunks[2].payload(&bytes), &[0, 0]);
+    }
+
+    #[test]
+    fn the_chunk_list_offsets_point_at_the_payloads() {
+        let bytes = assemble(&[(*b"fmt ", fmt_body(1, 8_000, 16)), (*b"data", vec![9, 9])]);
+
+        let chunks = chunk_list(&bytes).expect("listed");
+
+        for chunk in &chunks {
+            assert_eq!(chunk.payload(&bytes).len(), chunk.len);
+        }
+        assert_eq!(chunks[1].payload(&bytes), &[9, 9]);
+    }
+
+    #[test]
+    fn the_chunk_list_rejects_a_foreign_container() {
+        let error = chunk_list(b"OggS\0\0\0\0").expect_err("not riff");
+
+        assert!(matches!(error, AudioError::NotRiff(magic) if &magic == b"OggS"));
+    }
+
+    #[test]
+    fn the_chunk_list_rejects_a_riff_container_that_is_not_wave() {
+        let mut bytes = Vec::from(*b"RIFF");
+        bytes.extend_from_slice(&4_u32.to_le_bytes());
+        bytes.extend_from_slice(b"AVI ");
+
+        let error = chunk_list(&bytes).expect_err("not wave");
+
+        assert!(matches!(error, AudioError::NotWave(form) if &form == b"AVI "));
+    }
+
+    #[test]
+    fn the_chunk_list_names_a_truncated_data_chunk() {
+        let mut bytes = assemble(&[(*b"fmt ", fmt_body(1, 8_000, 16)), (*b"data", vec![0, 0])]);
+        let size_at = bytes.len() - 6;
+        bytes[size_at..size_at + 4].copy_from_slice(&9_999_u32.to_le_bytes());
+
+        let error = chunk_list(&bytes).expect_err("overrun");
+
+        assert!(matches!(error, AudioError::Truncated { chunk: "data", .. }));
+    }
+
+    #[test]
+    fn the_chunk_list_needs_ds64_for_an_rf64_data_size() {
+        let mut bytes = Vec::from(*b"RF64");
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+        bytes.extend_from_slice(b"WAVE");
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&u32::MAX.to_le_bytes());
+
+        let error = chunk_list(&bytes).expect_err("no ds64");
+
+        assert!(matches!(error, AudioError::Rf64WithoutDs64));
+    }
+
+    #[test]
+    fn a_chunk_payload_outside_the_file_is_empty() {
+        let chunk = Chunk {
+            id: *b"junk",
+            offset: 100,
+            len: 4,
+        };
+
+        assert!(chunk.payload(&[0_u8; 8]).is_empty());
+    }
+
+    #[test]
+    fn a_chunk_payload_is_clamped_to_the_file_end() {
+        let chunk = Chunk {
+            id: *b"junk",
+            offset: 6,
+            len: 8,
+        };
+
+        assert_eq!(chunk.payload(&[0_u8; 8]), &[0, 0]);
+    }
+
+    #[test]
+    fn a_chunk_name_is_reported_for_every_known_chunk() {
+        assert_eq!(chunk_name(b"fmt "), "fmt ");
+        assert_eq!(chunk_name(b"data"), "data");
+        assert_eq!(chunk_name(b"bext"), "bext");
+        assert_eq!(chunk_name(b"iXML"), "iXML");
+        assert_eq!(chunk_name(b"ds64"), "ds64");
+        assert_eq!(chunk_name(b"LIST"), "LIST");
+        assert_eq!(chunk_name(b"cue "), "cue ");
+        assert_eq!(chunk_name(b"smpl"), "smpl");
+        assert_eq!(chunk_name(b"junk"), "chunk");
+    }
+
+    #[test]
+    fn a_little_endian_helper_returns_zero_when_the_body_is_short() {
+        assert_eq!(le_u16(b"", 0), 0);
+        assert_eq!(le_i16(b"\x01", 0), 0);
+        assert_eq!(le_u32(b"\x01\x02", 0), 0);
+        assert_eq!(le_u64(b"\x01\x02\x03", 0), 0);
+        assert_eq!(le_u16(&0x1234_u16.to_le_bytes(), 0), 0x1234);
+        assert_eq!(le_i16(&(-2_i16).to_le_bytes(), 0), -2);
+        assert_eq!(le_u32(&0x1234_5678_u32.to_le_bytes(), 0), 0x1234_5678);
+        assert_eq!(le_u64(&u64::MAX.to_le_bytes(), 0), u64::MAX);
+    }
+
+    #[test]
+    fn a_parsed_file_reports_its_chunk_table() {
+        let bytes = assemble(&[
+            (*b"fmt ", fmt_body(1, 8_000, 16)),
+            (*b"bext", bext("take 1", 0)),
+            (*b"junk", vec![1]),
+            (*b"data", vec![0, 0]),
+        ]);
+
+        let file = parse(&bytes).expect("decoded");
+
+        let ids: Vec<[u8; 4]> = file.chunks.iter().map(|chunk| chunk.id).collect();
+        assert_eq!(ids, vec![*b"fmt ", *b"bext", *b"junk", *b"data"]);
+        assert!(file.ixml.is_none());
+        assert!(file.info.is_empty());
+        assert!(file.cues.is_empty());
+        assert!(file.smpl.is_none());
+    }
+
+    #[test]
+    fn a_parsed_file_reports_its_ixml_list_cue_and_smpl_chunks() {
+        let mut info = Vec::from(*b"INFO");
+        info.extend_from_slice(b"INAM");
+        info.extend_from_slice(&4_u32.to_le_bytes());
+        info.extend_from_slice(b"Take");
+
+        let mut cue = 1_u32.to_le_bytes().to_vec();
+        cue.extend_from_slice(&1_u32.to_le_bytes());
+        cue.extend_from_slice(&0_u32.to_le_bytes());
+        cue.extend_from_slice(b"data");
+        cue.extend_from_slice(&[0_u8; 12]);
+
+        let mut smpl = Vec::new();
+        for value in [0_u32, 0, 0, 60, 0, 0, 0, 0, 0] {
+            smpl.extend_from_slice(&value.to_le_bytes());
+        }
+
+        let bytes = assemble(&[
+            (*b"fmt ", fmt_body(1, 8_000, 16)),
+            (*b"iXML", b"<BWFXML><SCENE>12A</SCENE></BWFXML>".to_vec()),
+            (*b"LIST", info),
+            (*b"cue ", cue),
+            (*b"smpl", smpl),
+            (*b"data", vec![0, 0]),
+        ]);
+
+        let file = parse(&bytes).expect("decoded");
+
+        assert_eq!(file.ixml.expect("ixml").scene.as_deref(), Some("12A"));
+        assert_eq!(file.info.len(), 1);
+        assert_eq!(file.info[0].text, "Take");
+        assert_eq!(file.cues.len(), 1);
+        assert_eq!(file.smpl.expect("smpl").unity_note, 60);
     }
 }
