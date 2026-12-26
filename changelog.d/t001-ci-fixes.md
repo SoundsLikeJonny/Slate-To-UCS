@@ -20,6 +20,11 @@ Fix the three failures the second CI run reported on the plan branch.
   six imports are used only by the `#[cfg(unix)]` tests. Every one of them now carries the same
   gate, so the file compiles clean on both platforms. Verified with
   `cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
+- `scan::tests::skips_hidden_files_and_directories` failed on Windows: `is_hidden_or_system` checked
+  only the `FILE_ATTRIBUTE_HIDDEN` and `FILE_ATTRIBUTE_SYSTEM` bits, and Windows does not set either
+  for a dot-prefixed name, so `.hidden.wav` and `.cache/` were scanned. The Windows branch now
+  checks the leading dot as well as the attributes, and `a_leading_dot_is_hidden_on_every_platform`
+  covers the predicate directly so the divergence is caught on Linux too.
 
 - `slate-audio` scanned directories in `read_dir` order through a LIFO stack, so which of two
   paths was reported as the symlink loop depended on the filesystem. The walk now sorts each

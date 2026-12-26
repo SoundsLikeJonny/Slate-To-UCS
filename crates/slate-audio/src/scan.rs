@@ -237,13 +237,16 @@ fn is_audio_extension(extension: &str) -> bool {
 
 /// Whether a directory entry is hidden or carries the system attribute.
 #[cfg(windows)]
-fn is_hidden_or_system(_name: &OsStr, metadata: &Metadata) -> bool {
+fn is_hidden_or_system(name: &OsStr, metadata: &Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
 
     const FILE_ATTRIBUTE_HIDDEN: u32 = 0x0002;
     const FILE_ATTRIBUTE_SYSTEM: u32 = 0x0004;
 
-    metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
+    // A leading dot is a convention every platform honours, but Windows does not set the hidden
+    // attribute for it, so the name is checked as well as the attributes.
+    name.to_string_lossy().starts_with('.')
+        || metadata.file_attributes() & (FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM) != 0
 }
 
 /// Whether a directory entry is hidden or carries the system attribute.
@@ -533,6 +536,23 @@ mod tests {
 
         assert!(report.is_empty());
         assert_eq!(reasons(&report), [SkipReason::Extension]);
+    }
+
+    #[test]
+    fn a_leading_dot_is_hidden_on_every_platform() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(".hidden.wav");
+        write_audio(&path);
+        let metadata = std::fs::metadata(&path).expect("stat");
+
+        assert!(
+            is_hidden_or_system(OsStr::new(".hidden.wav"), &metadata),
+            "a dot-prefixed name must be hidden on every platform"
+        );
+        assert!(
+            !is_hidden_or_system(OsStr::new("visible.wav"), &metadata),
+            "a plain name with no hidden attribute must not be hidden"
+        );
     }
 
     #[test]
