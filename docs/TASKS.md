@@ -188,6 +188,7 @@ has run and the PR is open. Format:
 - T006 — done — `cargo xtask fuzz` exit 0, `cargo xtask coverage` exit 0, `cargo test -p xtask` 133 passed — commit `c9cbaa2` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T007 — done — `cargo test -p slate-audio` 104 passed, `cargo llvm-cov -p slate-audio` 96.84% lines — commit `e32ae7f` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 - T008 — done — `cargo test -p slate-audio` 133 + 14 + 4 + 1 passed, `cargo llvm-cov -p slate-audio` 96.93% lines, `cargo deny check licenses` ok, `cargo deny check` advisories fail on a yanked `serde_derive 1.0.229` already pinned at HEAD — commit `42a4d6a` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
+- T009 — done — `cargo test -p slate-audio` 165 + 14 + 4 + 7 + 1 passed, `cargo llvm-cov -p slate-audio` 97.54% lines — commit `e2260c3` on `feat/t001-plan-check`, PR blocked: no GitHub credentials in this environment
 
 
 ## Owner decisions and external work
