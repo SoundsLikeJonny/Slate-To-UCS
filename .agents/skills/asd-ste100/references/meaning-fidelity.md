@@ -91,7 +91,7 @@ The items below are compliance items, not style preferences. Each has a rule beh
 |---|---|---|
 | "a high CPU use" | "high CPU use" | `use` here is uncountable — no indefinite article |
 | "much traffic occurs" | "the traffic is high" | Keep the countability natural |
-| "These data do not show..." | "This data does not show..." | Choose one treatment of `data` and record it in the terminology table |
+| "These data do not show…" | "This data does not show…" | Choose one treatment of `data` and record it in the terminology table |
 | "the errors of the application increase" for a general statement | "application errors increase" | A generic class takes no definite article |
 
 ### Noun phrases: 3 words is a ceiling, not a target (Rule 2)
