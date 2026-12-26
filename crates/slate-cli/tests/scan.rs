@@ -8,18 +8,26 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+#[cfg(unix)]
 use std::io::{Read, Write};
+#[cfg(unix)]
 use std::net::TcpListener;
+#[cfg(unix)]
 use std::path::{Path, PathBuf};
+#[cfg(unix)]
 use std::process::{Command, Output, Stdio};
+#[cfg(unix)]
 use std::thread::JoinHandle;
 
+#[cfg(unix)]
 use slate_audio::{encode_pcm16, AudioBuffer};
 
 /// The transcript the fake whisper writes, whatever the audio contains.
+#[cfg(unix)]
 const TRANSCRIPT: &str = "door creak";
 
 /// Write a 16 kHz mono WAV of silence.
+#[cfg(unix)]
 fn write_wav(path: &Path, frames: usize) {
     let buffer = AudioBuffer::new(16_000, 1, vec![0.0; frames]).expect("buffer");
     std::fs::write(path, encode_pcm16(&buffer)).expect("wav");
@@ -55,6 +63,7 @@ fn fake_whisper(directory: &Path, body: &str) -> PathBuf {
 }
 
 /// The shell fragment that finds the `-of` base whisper was told to write to.
+#[cfg(unix)]
 const OUTPUT_BASE: &str = "base=''\n\
      prev=''\n\
      for argument in \"$@\"; do\n\
@@ -79,6 +88,7 @@ fn broken_whisper(directory: &Path) -> PathBuf {
 }
 
 /// The `/health` document the stub answers with.
+#[cfg(unix)]
 fn health_json() -> String {
     serde_json::json!({
         "schema_version": 1,
@@ -95,6 +105,7 @@ fn health_json() -> String {
 }
 
 /// The `/predict` envelope the stub answers with, one prediction per text.
+#[cfg(unix)]
 fn predict_json(body: &str) -> String {
     let request: serde_json::Value = serde_json::from_str(body).expect("predict body");
     let texts = request["texts"].as_array().expect("texts");
@@ -122,6 +133,7 @@ fn predict_json(body: &str) -> String {
 }
 
 /// Read one request: the request line and the body.
+#[cfg(unix)]
 fn read_request(stream: &mut std::net::TcpStream) -> (String, String) {
     let mut raw: Vec<u8> = Vec::new();
     let mut buffer = [0u8; 4096];
@@ -155,6 +167,7 @@ fn read_request(stream: &mut std::net::TcpStream) -> (String, String) {
 }
 
 /// Start a stub engine that answers `requests` connections, and write its endpoint file.
+#[cfg(unix)]
 fn start_stub(home: &Path, requests: usize) -> JoinHandle<()> {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
     let port = listener.local_addr().expect("addr").port();
@@ -193,6 +206,7 @@ fn start_stub(home: &Path, requests: usize) -> JoinHandle<()> {
 }
 
 /// Run the built `slate` binary against a temporary home and a named whisper.
+#[cfg(unix)]
 fn slate(args: &[&str], home: &Path, whisper: &Path) -> Output {
     Command::new(env!("CARGO_BIN_EXE_slate"))
         .args(args)

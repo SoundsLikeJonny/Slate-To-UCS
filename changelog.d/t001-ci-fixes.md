@@ -16,6 +16,10 @@ Fix the three failures the second CI run reported on the plan branch.
 - `process::tests::dropping_the_handle_kills_the_process` was flaky with `ETXTBSY` and used a fixed
   three-second sleep. It now writes its script through a child `sh`, as the `slate-cli` helpers do,
   and polls for the child to be reaped against a deadline instead of sleeping.
+- `crates/slate-cli/tests/scan.rs` still failed `clippy -D warnings` on Windows: eight helpers and
+  six imports are used only by the `#[cfg(unix)]` tests. Every one of them now carries the same
+  gate, so the file compiles clean on both platforms. Verified with
+  `cargo clippy --workspace --all-targets --target x86_64-pc-windows-msvc -- -D warnings`.
 
 - `slate-audio` scanned directories in `read_dir` order through a LIFO stack, so which of two
   paths was reported as the symlink loop depended on the filesystem. The walk now sorts each
