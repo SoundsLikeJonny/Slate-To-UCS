@@ -16,6 +16,7 @@
 
 mod cmd;
 mod output;
+mod pipeline;
 mod whisper;
 
 use std::process::ExitCode;
@@ -100,6 +101,31 @@ mod tests {
 
         match cli.command {
             Command::Transcribe(args) => assert!(args.json),
+            other => panic!("expected transcribe, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_transcribe_with_batch() {
+        let cli = Cli::try_parse_from(["slate", "transcribe", "takes", "--batch", "--json"])
+            .expect("parsed");
+
+        match cli.command {
+            Command::Transcribe(args) => {
+                assert!(args.batch);
+                assert!(args.json);
+                assert_eq!(args.path, std::path::PathBuf::from("takes"));
+            }
+            other => panic!("expected transcribe, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn transcribe_is_not_a_batch_by_default() {
+        let cli = Cli::try_parse_from(["slate", "transcribe", "take.wav"]).expect("parsed");
+
+        match cli.command {
+            Command::Transcribe(args) => assert!(!args.batch),
             other => panic!("expected transcribe, got {other:?}"),
         }
     }
