@@ -62,12 +62,22 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: manifests agree
         run: cargo xtask verify-versions
       - name: changelog has an Unreleased section
         run: cargo xtask changelog --check
+      - name: a fragment is present for a gated change
+        if: github.event_name == 'pull_request'
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          git diff --name-only "origin/${{ github.base_ref }}...HEAD" > changed-files.txt
+          printf '%s' "$LABELS" > labels.json
+          cargo xtask changelog --gate --changed-files changed-files.txt --labels labels.json
 
   docs:
     name: documentation links

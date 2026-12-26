@@ -85,6 +85,8 @@ fn usage() -> String {
         "  changelog --check     fail if [Unreleased] is missing",
         "  changelog --release X.Y.Z",
         "                        assemble changelog.d fragments into CHANGELOG.md",
+        "  changelog --gate --changed-files <path> [--labels <path>]",
+        "                        fail a gated change that adds no fragment",
         "  docs-check            fail on broken relative links in Markdown",
         "  plan-check            fail on a malformed docs/TASKS.md",
         "  gen-golden [--check]  regenerate or verify the conformance corpus",
