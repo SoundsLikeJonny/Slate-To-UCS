@@ -92,6 +92,15 @@ No surface owns inference.
     something needed, `assert` in Lua for argument validation, and never `assert` in Python
     production code because `python -O` removes it. Every assertion message names the invariant and
     the values, and no assertion has a side effect.
+16. **Work is delegated to sub-agents, one per cmux pane, and reviewed every 200 lines.** The
+    calling agent never does the work itself. For each task it opens a new pane with
+    `cmux pane create`, then runs the agent in a new tab of that pane with
+    `cmux pane <selector> run --on-exit close -- abacusai`, so the sub-agent starts with a fresh
+    context and its tab closes when it exits. `--on-exit close` closes the tab, not the pane, so
+    the calling agent then runs `cmux pane <selector> close`. A sub-agent that finishes reports
+    back to the calling agent and stops; it does not pick up the next task. Every 200 lines of
+    changed code gets a review by `reviewer` before the work continues. The roster and the
+    two-skill cascade are in `.agents/agents/`.
 
 ## 3. How it works (high level)
 
