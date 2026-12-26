@@ -127,3 +127,12 @@ gen-golden:
 
 sync-taxonomy:
     cargo xtask sync-taxonomy
+
+# ---------------------------------------------------------------- models
+
+# Both refuse when TTUCS_OFFLINE is set and refuse a hash that does not match the pin.
+fetch-whisper:
+    cargo xtask fetch-whisper
+
+fetch-model:
+    cargo xtask fetch-model

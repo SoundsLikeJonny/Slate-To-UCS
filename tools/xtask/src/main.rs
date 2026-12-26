@@ -12,6 +12,7 @@ mod bump;
 mod changelog;
 mod coverage;
 mod docs_check;
+mod fetch_model;
 mod fetch_reaper_sdk;
 mod fuzz;
 mod gen_golden;
@@ -49,6 +50,8 @@ fn main() -> ExitCode {
         "gen-golden" => gen_golden::run(rest),
         "sync-taxonomy" => sync_taxonomy::run(rest),
         "fetch-reaper-sdk" => fetch_reaper_sdk::run(rest),
+        "fetch-whisper" => fetch_model::run_whisper(rest),
+        "fetch-model" => fetch_model::run_model(rest),
         "reaper-install" => reaper_install::run(rest),
         "coverage" => coverage::run(rest),
         "fuzz" => fuzz::run(rest),
@@ -88,6 +91,8 @@ fn usage() -> String {
         "  gen-golden [--check]  regenerate or verify the conformance corpus",
         "  sync-taxonomy         refresh the bundled UCS CSV and its pinned hash",
         "  fetch-reaper-sdk      download the pinned REAPER extension headers",
+        "  fetch-whisper         download the pinned whisper.cpp binary for this host",
+        "  fetch-model           download the pinned whisper GGML models",
         "  reaper-install [--resource-dir DIR] [--portable DIR] [--uninstall]",
         "                        install or remove the REAPER scripts, reversibly",
         "  coverage              per-crate line floors from docs/TESTING.md",
@@ -118,6 +123,8 @@ mod tests {
             "gen-golden",
             "sync-taxonomy",
             "fetch-reaper-sdk",
+            "fetch-whisper",
+            "fetch-model",
             "reaper-install",
             "coverage",
             "fuzz",

@@ -1,0 +1,35 @@
+# Pins for the artefacts `cargo xtask fetch-whisper` and `cargo xtask fetch-model` download.
+#
+# This file is the only thing under `models/` that is committed: the bytes land beside it and
+# stay gitignored. A pin is a review event, so a changed upstream hash refuses the fetch until
+# this file is updated deliberately.
+
+schema_version = 1
+
+[[whisper_binary]]
+name = "whisper-bin-x64.zip"
+version = "b5907"
+os = "windows"
+arch = "x86_64"
+url = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip"
+sha256 = "ecca07b277d943e9b9f4712856a144b857271a6b333104e511e1988e80db582b"
+
+[[whisper_binary]]
+name = "whisper-bin-ubuntu-x64.tar.gz"
+version = "b5907"
+os = "linux"
+arch = "x86_64"
+url = "https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-ubuntu-x64.tar.gz"
+sha256 = "a6199027fe5b4239c84171d2bca4c0ff44ec86a515494d5a39b237b212d429bd"
+
+[[whisper_model]]
+name = "ggml-base.en.bin"
+version = "5359861"
+url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-base.en.bin"
+sha256 = "a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002"
+
+[[whisper_model]]
+name = "ggml-small.en.bin"
+version = "5359861"
+url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/5359861c739e955e79d9a303bcbc70fb988958b1/ggml-small.en.bin"
+sha256 = "c6138d6d58ecc8322097e0f987c32f1be8bb0a18532a3f88f734d1bbf9c41e5d"

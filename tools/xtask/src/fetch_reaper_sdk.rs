@@ -122,6 +122,15 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 ///
 /// Returns a message when the request fails or the status is not success.
 pub fn download(url: &str) -> Result<Vec<u8>, String> {
+    download_with_timeout(url, 60)
+}
+
+/// Download a URL into memory, giving up after `seconds`.
+///
+/// # Errors
+///
+/// Returns a message when the request fails or the status is not success.
+pub fn download_with_timeout(url: &str, seconds: u32) -> Result<Vec<u8>, String> {
     let output = std::process::Command::new("curl")
         .args([
             "--fail",
@@ -129,8 +138,8 @@ pub fn download(url: &str) -> Result<Vec<u8>, String> {
             "--show-error",
             "--location",
             "--max-time",
-            "60",
         ])
+        .arg(seconds.to_string())
         .arg(url)
         .output()
         .map_err(|e| format!("curl is not installed or not on PATH: {e}"))?;
@@ -220,6 +229,11 @@ mod tests {
         assert!(LICENCE_NOTE.contains("fetch-reaper-sdk"));
         assert!(LICENCE_NOTE.contains("apps/reaper/extension/vendor/"));
         assert!(LICENCE_NOTE.contains("Cockos"));
+    }
+
+    #[test]
+    fn a_malformed_url_is_reported() {
+        assert!(download_with_timeout("not-a-url", 1).is_err());
     }
 
     #[test]
