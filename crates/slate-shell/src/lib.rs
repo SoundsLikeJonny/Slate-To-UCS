@@ -6,8 +6,10 @@
 //! member and the Tauri binary is not — `cargo test --workspace` stays fast and needs
 //! no WebView.
 //!
-//! Two pieces live here:
+//! Three pieces live here:
 //!
+//! - [`scan_folder`]: walks a folder for audio files and returns a [`ScanReply`] the queue
+//!   shows, including what the walk skipped and what it could not read.
 //! - [`InstanceGuard`]: one window per user, enforced with an OS file lock rather than
 //!   a pid file, so a crashed process cannot leave a stale lock behind.
 //! - [`Sidecar`]: where the bundled `ttucs` tree lives and how to start it offline.

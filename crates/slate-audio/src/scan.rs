@@ -107,6 +107,23 @@ pub enum SkipReason {
     NotAFile,
 }
 
+impl SkipReason {
+    /// A stable, lower-snake-case identifier for the CLI and the UI.
+    #[must_use]
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Hidden => "hidden",
+            Self::Symlink => "symlink",
+            Self::SymlinkLoop => "symlink_loop",
+            Self::DepthLimit => "depth_limit",
+            Self::Extension => "extension",
+            Self::MagicBytes => "magic_bytes",
+            Self::Unreadable => "unreadable",
+            Self::NotAFile => "not_a_file",
+        }
+    }
+}
+
 /// A path the walk skipped and the reason it skipped it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedEntry {
@@ -697,6 +714,24 @@ mod tests {
 
         assert_eq!(options.max_depth(), 4);
         assert!(options.follows_symlinks());
+    }
+
+    #[test]
+    fn every_skip_reason_has_a_stable_identifier() {
+        let cases = [
+            (SkipReason::Hidden, "hidden"),
+            (SkipReason::Symlink, "symlink"),
+            (SkipReason::SymlinkLoop, "symlink_loop"),
+            (SkipReason::DepthLimit, "depth_limit"),
+            (SkipReason::Extension, "extension"),
+            (SkipReason::MagicBytes, "magic_bytes"),
+            (SkipReason::Unreadable, "unreadable"),
+            (SkipReason::NotAFile, "not_a_file"),
+        ];
+
+        for (reason, expected) in cases {
+            assert_eq!(reason.kind(), expected, "for {reason:?}");
+        }
     }
 
     #[test]

@@ -7,7 +7,7 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish.workspace = true
-description = "Desktop shell logic: single-instance guard and sidecar supervision"
+description = "Desktop shell logic: folder scan, single-instance guard and sidecar supervision"
 
 [dependencies]
 serde = { workspace = true }
@@ -16,6 +16,7 @@ slate-engine = { path = "../slate-engine" }
 thiserror.workspace = true
 
 [dev-dependencies]
+serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

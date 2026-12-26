@@ -4,7 +4,7 @@ use thiserror::Error;
 
 /// Everything a shell command can fail with.
 ///
-/// The Tauri crate maps this to the `CommandError` shape the front end receives, so the
+/// The Tauri crate will map this to the `CommandError` shape the front end receives, so the
 /// variant set is the contract's error vocabulary rather than an internal detail.
 #[derive(Debug, Error)]
 pub enum ShellError {
