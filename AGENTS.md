@@ -92,6 +92,35 @@ No surface owns inference.
     something needed, `assert` in Lua for argument validation, and never `assert` in Python
     production code because `python -O` removes it. Every assertion message names the invariant and
     the values, and no assertion has a side effect.
+16. **Work is delegated to sub-agents, one per cmux pane, and reviewed every 200 lines.** The
+    calling agent never does the work itself. For each task it opens a new pane with
+    `cmux pane create`, then runs the agent in a new tab of that pane with
+    `cmux pane <selector> run --on-exit close -- abacusai`, so the sub-agent starts with a fresh
+    context and its tab closes when it exits. `--on-exit close` closes the tab, not the pane, so
+    the calling agent then runs `cmux pane <selector> close`. A sub-agent that finishes reports
+    back to the calling agent and stops; it does not pick up the next task. Every 200 lines of
+    changed code gets a review by `reviewer` before the work continues. The roster and the
+    two-skill cascade are in `.agents/agents/`. **At most 50 sub-agents per run**, counting every
+    spawn including a retry after a failure and a re-spawn after a review rejection. At 50 the
+    calling agent stops spawning, finishes the task in flight and reports what remains with the
+    count reached. Only the owner raises the cap.
+
+### 2.1 Task plan (binding)
+
+[`docs/TASKS.md`](docs/TASKS.md) is the work queue. Every change maps to a task ID there.
+
+- Work from the plan. Do not start a task until every task in its `Deps` is checked `[x]`, and do
+  not redo a task already checked `[x]` unless its evidence is wrong.
+- Use the task's assigned role. The orchestrator (`.agents/agents/orchestrator.md`) picks the next
+  unblocked task and delegates each role in its own cmux pane under rule 16. The calling agent
+  never does the implementation itself.
+- Check a box only after the acceptance command has run and the PR is open. Record the command,
+  result and PR in the progress log. Never check a box without evidence.
+- A task blocked on the owner, a real host or the separate `ttucs` repository is recorded as
+  `blocked` in the progress log; pick the next unblocked task instead of substituting a decision.
+- One task per branch and PR. Never merge, never push `main`, never force-push.
+- `cargo xtask plan-check` (task T001) validates the plan's structure. Ordering, evidence and
+  scope are enforced by review, not mechanically.
 
 ## 3. How it works (high level)
 
@@ -337,38 +366,78 @@ Never publish, tag or create a release without an explicit request from the owne
 
 ## 11. Current state (update this section when it changes)
 
-As of 2026-11-14:
+As of 2026-12-25:
 
-- **Repository:** `github.com/SoundsLikeJonny/Slate-To-UCS` at `94bbeab` (merge of PR #3), plus the
-  M1 scaffold branch. No tags, no releases.
+- **Repository:** `github.com/SoundsLikeJonny/Slate-To-UCS`, branch `feat/t001-plan-check` at
+  `24f40e2`. Product version `0.1.0` from `version.toml`. No tags, no releases.
 - **Planning:** `docs/PLAN.md` revision 2 reconciles the handover brief
-  (`ttucs/docs/plans/ttucs-studio.md`, 2026-11-10) with packaging, signing, CI/CD, docs and
-  changelog mechanics. Nineteen sections, phases 0–8. `docs/LAYOUT.md` is the file-level view and
-  `docs/MILESTONES.md` the dated plan.
+  (`ttucs/docs/plans/ttucs-studio.md` in the `ttucs` repository, 2026-11-10) with packaging,
+  signing, CI/CD, docs and changelog mechanics. Nineteen sections, phases 0–8. `docs/LAYOUT.md` is
+  the file-level view, `docs/MILESTONES.md` the dated plan, `docs/TASKS.md` the 100-task queue
+  (T001–T100) that agents work from, and `docs/CODE_STYLE.md` and `docs/TESTING.md` the binding
+  standards. ADRs 0001–0007 are in `docs/adr/`, the release procedure in
+  `docs/release/signing.md` and `docs/release/runbook.md`, and the published site in
+  `docs/index.md`, `docs/SUMMARY.md` and `docs/book.toml`.
 - **Phase 0 is done.** `ttucs serve` merged into `ttucs` main as PR #14 (`0cee598`), with
-  `src/ttucs/serve.py`, `docs/serve-api.md` and `tests/test_serve.py`. Verified 2026-11-14: 28
-  serve tests pass; a live round-trip with `TTUCS_OFFLINE=1` and an empty `TTUCS_HOME` returned
-  `schema_version: 1`, `warm: true`, `manifest_verified: true`, a 401 without the token, a 413 over
-  the body cap, a list-shaped `/predict`, working `/parse` and `/taxonomy/*`, and a clean
-  `/shutdown`.
-- **M1 scaffold is in place.** A Cargo workspace with `crates/slate-ucs`, `crates/slate-engine`,
-  `crates/slate-cli` and `tools/xtask`; `version.toml` as the single source of the product version
-  with `cargo xtask verify-versions` enforcing agreement; `rust-toolchain.toml`, `rustfmt.toml`,
-  `deny.toml`, `.gitattributes`, `.cargo/config.toml` (the `xtask` alias), `justfile`,
-  `package.json` and `pnpm-workspace.yaml`; `packages/contract/openapi.yaml`; ADRs 0001–0006;
-  `docs/index.md` and `docs/book.toml`; `CONTRIBUTING.md`, `CODEOWNERS`, `changelog.d/`; and the
-  `ci.yml`, `nightly.yml` and `docs.yml` workflows. Verified locally on Windows 2026-11-14:
-  `cargo test --workspace` passes 197 tests, `cargo fmt --all --check` and
-  `cargo clippy --workspace --all-targets -- -D warnings` are clean, and `cargo xtask
-  verify-versions`, `docs-check` and `changelog --check` all pass. The three-OS CI matrix has not
-  run yet.
+  `src/ttucs/serve.py`, `docs/serve-api.md` and `tests/test_serve.py` in that repository. Verified
+  2026-11-14: 28 serve tests pass; a live round-trip with `TTUCS_OFFLINE=1` and an empty
+  `TTUCS_HOME` returned `schema_version: 1`, `warm: true`, `manifest_verified: true`, a 401 without
+  the token, a 413 over the body cap, a list-shaped `/predict`, working `/parse` and `/taxonomy/*`,
+  and a clean `/shutdown`.
+- **Workspace:** a Cargo workspace over `crates/slate-ucs`, `crates/slate-engine`,
+  `crates/slate-cli`, `crates/slate-audio`, `crates/slate-tagger`, `crates/slate-shell` and
+  `tools/xtask`, with `version.toml` as the single source of the product version and
+  `cargo xtask verify-versions` enforcing agreement. `apps/desktop/src-tauri` is a separate
+  workspace (ADR-0007). Tooling: `rust-toolchain.toml`, `rustfmt.toml`, `deny.toml`,
+  `.gitattributes`, `.cargo/config.toml` (the `xtask` alias), `justfile`, `package.json`,
+  `pnpm-workspace.yaml`, `CONTRIBUTING.md`, `CODEOWNERS` and `changelog.d/`.
+- **Desktop:** `apps/desktop` is the React + TypeScript UI — `apps/desktop/src/app/` holds the
+  queue, inspector, export panel, About panel, layout, router and theme;
+  `apps/desktop/src/lib/` holds the engine client, zod schemas, queue, export, filename, IPC,
+  keyboard, re-predict, settings and telemetry modules. `apps/desktop/src-tauri/` is the shell
+  (window, capabilities, `health` and `predict` commands) and `apps/desktop/sidecar/` the
+  PyInstaller spec and launcher for the bundled engine. `resources/ttucs/` holds only the README
+  mount point: the sidecar tree is built, never committed.
+- **Audio and tagging:** `crates/slate-audio` decodes WAV/BWF/RF64 (PCM 8/16/24/32-bit, float
+  32/64-bit, extensible tags, `ds64`, `bext`) and resamples to 16 kHz. `crates/slate-tagger` holds
+  the rename plan, the atomic rename, the journal and undo. `crates/slate-cli` exposes `predict`,
+  `transcribe`, `tag` and `doctor`.
+- **REAPER, partial:** `apps/reaper/extension/` is the C++17 shim —
+  `apps/reaper/extension/CMakeLists.txt`, launcher, marshal, notes, queue, undo and a test binary —
+  and `apps/reaper/scripts/` holds four ReaScripts, `apps/reaper/scripts/lib/slate_api.lua` and
+  `apps/reaper/scripts/index.xml.tmpl`. Check engine and open app are wired; tag selected, tag
+  project and render pattern are not, and no real REAPER session has loaded any of it.
+- **Packaging:** `packaging/windows/` holds the WiX `packaging/windows/slate.wxs`, the NSIS
+  `packaging/windows/slate.nsi`, `packaging/windows/build-msi.ps1`,
+  `packaging/windows/build-nsis.ps1` and `packaging/windows/smoke-install.ps1`;
+  `packaging/macos/build-dmg.sh` the DMG; `packaging/linux/` the deb, rpm and AppImage packagers
+  with a desktop entry and AppStream metadata; `packaging/tests/test_layout.sh` the layout
+  assertion. Every artefact is unsigned and no installer has been installed on a clean machine.
+- **CI:** `.github/workflows/` holds `.github/workflows/ci.yml`, `.github/workflows/build.yml`,
+  `.github/workflows/release.yml`, `.github/workflows/sign-verify.yml`,
+  `.github/workflows/reapack.yml`, `.github/workflows/platforms.yml`, `.github/workflows/docs.yml`
+  and `.github/workflows/nightly.yml`, with `.github/pull_request_template.md`,
+  `.github/ISSUE_TEMPLATE/bug.yml` and `.github/ISSUE_TEMPLATE/feature.yml`.
+- **Agents:** `.agents/agents/` holds the seven role files and `.agents/skills/` the vendored
+  skills, per rule 16.
 - **Golden corpus:** `fixtures/golden/predictions.jsonl`, 412 rows (332 dev + 80 realistic),
-  generated by `tools/gen_golden.py` from the pinned `ttucs`. Each row carries both the raw
-  description and the `parsed_description` the reference pipeline extracted, because the slate
-  parser is not ported yet.
-- **Open decisions:** Azure Artifact Signing eligibility (individual US/CA or organisation);
-  minimum REAPER version (6.x or 7.x); Windows arm64 in or out; whether `slate` ships in the MSI.
-  Rename is recommended for v1. Deadlines in `docs/MILESTONES.md` §10.
-- **Not yet created:** `crates/slate-audio`, `crates/slate-tagger`, `apps/desktop`,
-  `.clang-format`, `stylua.toml`, the Lua ReaScripts and the C++ REAPER shim. They belong to M2–M4.
-- **Untracked and not ignored:** nothing. `.idea/` and `.abacusai/` are ignored as of PR #1.
+  generated by `tools/gen_golden.py` from the pinned `ttucs`, with the source sets in
+  `fixtures/golden/sources/`. Each row carries both the raw description and the
+  `parsed_description` the reference pipeline extracted, because the slate parser is not ported yet.
+- **Verified 2026-12-25 on Linux (WSL2):** `cargo test --workspace` passes 451 tests,
+  `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings` are clean,
+  and `cargo xtask docs-check`, `plan-check`, `verify-versions` and `changelog --check` all pass.
+  The `xtask` golden test needs a `python` on `PATH` and fails without one. Not run here: the UI
+  suite (`node` and `pnpm` are absent), the Tauri crate, the C++ extension, the Lua scripts and the
+  installers.
+- **Open decisions:** the signing route is recorded in `docs/release/signing.md` (ship unsigned with
+  cosign, SBOM, provenance and a published checksum; Azure Artifact Signing deferred until downloads
+  justify it). Still open: minimum REAPER version (6.x or 7.x); Windows arm64 in or out; whether
+  `slate` ships in the MSI. Rename is recommended for v1. Deadlines in `docs/MILESTONES.md` §10.
+- **Not yet present:** VAD and segmentation in `crates/slate-audio`; FLAC, MP3, OGG and AAC decode;
+  metadata write-back in `crates/slate-tagger`; the transcript editor panel; the contract drift
+  check (`cargo xtask contract-check`) and `packages/contract/gen/`; `fetch-whisper.ps1` and
+  `fetch-model.ps1`; `models/`; `docs/guides/`, `docs/reference/`, `docs/about/` and
+  `docs/architecture/`; `.clang-format` and `stylua.toml`.
+- **Untracked and not ignored:** nothing. `.gitignore` covers the IDE directory, the agent-platform
+  directory and its marker file as of PR #1.

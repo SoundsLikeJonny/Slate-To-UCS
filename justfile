@@ -27,7 +27,7 @@ setup:
 
 # ---------------------------------------------------------------- checks
 
-check: check-fmt check-clippy check-docs check-versions check-changelog check-shell check-ui
+check: check-fmt check-clippy check-docs check-plan check-versions check-changelog check-shell check-ui
 
 check-fmt:
     cargo fmt --all --check
@@ -40,6 +40,9 @@ check-ui:
 
 check-docs:
     cargo xtask docs-check
+
+check-plan:
+    cargo xtask plan-check
 
 check-versions:
     cargo xtask verify-versions
@@ -124,3 +127,12 @@ gen-golden:
 
 sync-taxonomy:
     cargo xtask sync-taxonomy
+
+# ---------------------------------------------------------------- models
+
+# Both refuse when TTUCS_OFFLINE is set and refuse a hash that does not match the pin.
+fetch-whisper:
+    cargo xtask fetch-whisper
+
+fetch-model:
+    cargo xtask fetch-model

@@ -1,0 +1,59 @@
+name: Feature request
+description: Propose a change to Slate-To-UCS.
+title: "feat: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste a transcript, an audio file name or an audio path.** Describe the slate in
+        your own words and redact paths to `<folder>`.
+
+        A proposal that fits an existing row in
+        [docs/TASKS.md](https://github.com/SoundsLikeJonny/Slate-To-UCS/blob/main/docs/TASKS.md)
+        should name that task ID instead of opening a new direction.
+
+  - type: input
+    id: task
+    attributes:
+      label: Task ID
+      description: The row in `docs/TASKS.md` this belongs to, if one exists. Leave empty otherwise.
+      placeholder: T0xx
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: The problem
+      description: What a recordist cannot do today, and what it costs them. No transcript and no audio path.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: The proposed change
+      description: What the app, the CLI or the REAPER integration should do instead.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other ways to solve it, and why they are worse. Write `None` if there are none.
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Constraints
+      options:
+        - label: This proposal keeps user data and model input on the machine.
+          required: true
+        - label: This proposal needs no third-party sound-library metadata.
+          required: true
+        - label: This issue contains no transcript, no audio file name and no audio path.
+          required: true

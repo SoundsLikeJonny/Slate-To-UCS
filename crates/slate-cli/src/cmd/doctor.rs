@@ -5,6 +5,8 @@
 
 use slate_engine::{Endpoint, Engine};
 
+use crate::backend::{self, BackendError, BackendPreference, Probe};
+use crate::whisper::WhisperConfig;
 use crate::EXIT_ENGINE;
 
 /// Run `slate doctor` and return the process exit code.
@@ -62,6 +64,17 @@ pub fn run() -> u8 {
         }
     }
 
+    match whisper_status() {
+        Ok((whisper, backend)) => {
+            println!("whisper       {whisper}");
+            println!("backend       {backend}");
+        }
+        Err(error) => {
+            println!("whisper       {error}");
+            healthy = false;
+        }
+    }
+
     println!("reaper        {}", reaper_status());
 
     if healthy {
@@ -69,6 +82,34 @@ pub fn run() -> u8 {
     } else {
         EXIT_ENGINE
     }
+}
+
+/// The two doctor lines for whisper: the selected build and the setting behind it.
+///
+/// # Errors
+///
+/// Returns [`BackendError`] when the backend setting is not a backend name, or names an
+/// accelerated build that is not installed.
+fn whisper_status() -> Result<(String, String), BackendError> {
+    let preference = backend::preference_from_env()?;
+    let probe = Probe::detect(&WhisperConfig::from_env().binary);
+    whisper_lines(preference, &probe)
+}
+
+/// The two doctor lines for whisper, from a preference and a probe.
+///
+/// # Errors
+///
+/// As [`whisper_status`].
+fn whisper_lines(
+    preference: BackendPreference,
+    probe: &Probe,
+) -> Result<(String, String), BackendError> {
+    let selection = backend::select(preference, probe)?;
+    Ok((
+        selection.describe(),
+        format!("{} ({})", preference.as_str(), backend::WHISPER_BACKEND_ENV),
+    ))
 }
 
 /// Describe the REAPER integration state without touching the filesystem beyond a
@@ -104,7 +145,17 @@ fn reaper_resource_dir() -> Option<std::path::PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::backend::Backend;
     use crate::EXIT_USER;
+    use std::path::Path;
+
+    fn probe(present: &[&str]) -> Probe {
+        Probe::probe_with(Path::new("/opt/whisper/whisper-cli"), &|path| {
+            present
+                .iter()
+                .any(|name| path == Path::new("/opt/whisper").join(name))
+        })
+    }
 
     #[test]
     fn reaper_status_is_never_empty() {
@@ -115,5 +166,62 @@ mod tests {
     fn exit_codes_are_the_documented_values() {
         assert_eq!(EXIT_ENGINE, 2);
         assert_eq!(EXIT_USER, 1);
+    }
+
+    #[test]
+    fn the_whisper_lines_name_the_cpu_build_and_the_setting() {
+        let (whisper, backend) =
+            whisper_lines(BackendPreference::Auto, &probe(&["whisper-cli"])).expect("lines");
+
+        assert_eq!(
+            whisper,
+            "cpu build at /opt/whisper/whisper-cli \
+             (no accelerated build was found beside the configured binary)"
+        );
+        assert_eq!(backend, "auto (SLATE_WHISPER_BACKEND)");
+    }
+
+    #[test]
+    fn the_whisper_lines_name_an_accelerated_build_when_one_is_found() {
+        let (whisper, backend) = whisper_lines(
+            BackendPreference::Auto,
+            &probe(&["whisper-cli", "whisper-cli-metal"]),
+        )
+        .expect("lines");
+
+        assert_eq!(
+            whisper,
+            format!(
+                "metal build at {} \
+                 (an accelerated build was found beside the configured binary)",
+                Path::new("/opt/whisper")
+                    .join("whisper-cli-metal")
+                    .display()
+            )
+        );
+        assert_eq!(backend, "auto (SLATE_WHISPER_BACKEND)");
+    }
+
+    #[test]
+    fn the_whisper_lines_report_a_requested_build_that_is_missing() {
+        let error = whisper_lines(
+            BackendPreference::Only(Backend::Cuda),
+            &probe(&["whisper-cli"]),
+        )
+        .expect_err("missing cuda");
+
+        assert!(matches!(error, BackendError::NotAvailable { .. }));
+    }
+
+    #[test]
+    fn whisper_status_returns_two_lines_or_a_refusal() {
+        // The test process may carry the setting, so a refusal is asserted as a refusal.
+        match whisper_status() {
+            Ok((whisper, backend)) => {
+                assert!(whisper.contains("build at"), "got {whisper}");
+                assert!(backend.contains("SLATE_WHISPER_BACKEND"), "got {backend}");
+            }
+            Err(error) => assert!(matches!(error, BackendError::NotAvailable { .. })),
+        }
     }
 }

@@ -9,6 +9,10 @@
 //!    a journal that [`undo`] can replay.
 //! 3. [`undo`] restores every name byte for byte, in reverse order.
 //!
+//! [`rewrite`] is the fourth step and the only one that changes a file's contents: it
+//! replaces the `bext` and `iXML` chunks and leaves every other chunk, including the audio
+//! payload, byte for byte as it was.
+//!
 //! Nothing here reads the wall clock: the caller passes the timestamp, so a test can
 //! assert an exact journal.
 //!
@@ -30,11 +34,13 @@
 
 mod error;
 mod journal;
+mod metadata;
 mod plan;
 mod rename;
 
 pub use error::TaggerError;
 pub use journal::{Journal, JournalEntry, JOURNAL_PREFIX, JOURNAL_VERSION};
+pub use metadata::{rewrite, MetadataUpdate, RewriteOutcome};
 pub use plan::{plan_renames, Plan, PlanEntry, PlanOptions, RenameRequest, SkipReason};
 pub use rename::{apply, undo, ApplyOutcome, UndoOutcome};
 

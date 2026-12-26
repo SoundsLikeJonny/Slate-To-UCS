@@ -43,6 +43,25 @@ pub enum TaggerError {
         /// The path that blocked the restore.
         path: PathBuf,
     },
+
+    /// The file is not a WAVE container, or is one this writer cannot rewrite.
+    #[error("{path}: {reason}")]
+    UnsupportedContainer {
+        /// The path involved.
+        path: PathBuf,
+        /// Why it was refused.
+        reason: String,
+    },
+
+    /// A WAVE chunk table could not be read.
+    #[error("{path}: {source}")]
+    Wave {
+        /// The path involved.
+        path: PathBuf,
+        /// The decoder's error.
+        #[source]
+        source: slate_audio::AudioError,
+    },
 }
 
 impl TaggerError {
@@ -58,6 +77,8 @@ impl TaggerError {
             Self::WouldOverwrite { .. } => "would_overwrite",
             Self::NotActionable(_) => "not_actionable",
             Self::UndoBlocked { .. } => "undo_blocked",
+            Self::UnsupportedContainer { .. } => "unsupported_container",
+            Self::Wave { .. } => "wave",
         }
     }
 
@@ -87,6 +108,14 @@ mod tests {
             TaggerError::NotActionable(2),
             TaggerError::UndoBlocked {
                 path: PathBuf::from("/a"),
+            },
+            TaggerError::UnsupportedContainer {
+                path: PathBuf::from("/a"),
+                reason: "rf64".to_string(),
+            },
+            TaggerError::Wave {
+                path: PathBuf::from("/a"),
+                source: slate_audio::AudioError::NotWave(*b"AVI "),
             },
         ]
     }
@@ -130,5 +159,28 @@ mod tests {
             err.to_string().contains("refusing to overwrite"),
             "got {err}"
         );
+    }
+
+    #[test]
+    fn an_unsupported_container_message_names_the_path_and_the_reason() {
+        let err = TaggerError::UnsupportedContainer {
+            path: PathBuf::from("/slates/big.wav"),
+            reason: "RF64 files are not rewritten".to_string(),
+        };
+
+        assert_eq!(
+            err.to_string(),
+            "/slates/big.wav: RF64 files are not rewritten"
+        );
+    }
+
+    #[test]
+    fn a_wave_message_names_the_path_and_the_decoder_error() {
+        let err = TaggerError::Wave {
+            path: PathBuf::from("/slates/b.wav"),
+            source: slate_audio::AudioError::MissingChunk("fmt "),
+        };
+
+        assert_eq!(err.to_string(), "/slates/b.wav: missing the fmt  chunk");
     }
 }

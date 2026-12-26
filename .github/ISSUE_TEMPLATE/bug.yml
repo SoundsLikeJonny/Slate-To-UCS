@@ -1,0 +1,101 @@
+name: Bug report
+description: Something in Slate-To-UCS did not do what it should.
+title: "bug: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste a transcript, an audio file name or an audio path.** A transcript is the most
+        sensitive field in this app, and an issue is public. Describe the slate in your own words
+        instead, for example "a two-word door slate". Redact paths to `<folder>`.
+
+        A security problem does not belong here. Follow [SECURITY.md](https://github.com/SoundsLikeJonny/Slate-To-UCS/blob/main/SECURITY.md).
+
+  - type: input
+    id: version
+    attributes:
+      label: App version
+      description: The version from the About panel, or the output of `slate --version`.
+      placeholder: 0.1.0
+    validations:
+      required: true
+
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating system
+      options:
+        - Windows
+        - macOS
+        - Linux
+    validations:
+      required: true
+
+  - type: input
+    id: architecture
+    attributes:
+      label: Architecture
+      description: The CPU architecture of the machine that showed the problem.
+      placeholder: x64
+    validations:
+      required: true
+
+  - type: textarea
+    id: health
+    attributes:
+      label: Engine `/health` output
+      description: |
+        Paste the JSON from `http://127.0.0.1:<port>/health`, with the port from
+        `$TTUCS_HOME/serve.json`. `/health` needs no token. On Windows PowerShell 5.1:
+
+        ```powershell
+        Invoke-RestMethod http://127.0.0.1:8731/health | ConvertTo-Json
+        ```
+
+        If the engine is not reachable, write `unreachable` and paste the message the app showed.
+      render: json
+    validations:
+      required: true
+
+  - type: dropdown
+    id: offline
+    attributes:
+      label: Offline mode
+      description: The value of `TTUCS_OFFLINE` when the problem happened.
+      options:
+        - "TTUCS_OFFLINE=1 (offline)"
+        - "TTUCS_OFFLINE unset (online)"
+        - Not sure
+    validations:
+      required: true
+
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you saw, and what you expected instead. No transcript and no audio path.
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Numbered steps, starting from a fresh launch.
+      placeholder: |
+        1. Open a folder of slates.
+        2. Press Transcribe.
+        3. ...
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Privacy check
+      options:
+        - label: This issue contains no transcript, no audio file name and no audio path.
+          required: true
+        - label: This issue contains no token, no `serve.json` token and no signing material.
+          required: true
