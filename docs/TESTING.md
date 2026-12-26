@@ -302,7 +302,7 @@ A flaky test is a defect with the same severity as a wrong assertion.
 | Python | `pytest --cov --cov-fail-under=70` | yes |
 | Fuzz smoke | 60 s per parser target | nightly |
 | Golden drift | `cargo xtask gen-golden --check` | yes |
-| Contract drift | regenerate, `git diff --exit-code` | yes |
+| Contract drift | `cargo xtask contract-check` | yes |
 
 A PR that lowers coverage below a floor fails. A PR that adds a `pub` function without a test fails
 review, and the reviewer points at this document rather than at a preference.

@@ -1,0 +1,9 @@
+{
+  "name": "@slate-to-ucs/contract",
+  "private": true,
+  "description": "The ttucs serve OpenAPI contract and its generated clients",
+  "license": "MIT",
+  "devDependencies": {
+    "openapi-typescript": "7.4.4"
+  }
+}

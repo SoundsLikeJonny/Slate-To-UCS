@@ -79,6 +79,25 @@ jobs:
           printf '%s' "$LABELS" > labels.json
           cargo xtask changelog --gate --changed-files changed-files.txt --labels labels.json
 
+  contract:
+    name: contract drift
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: pnpm
+      - name: install
+        run: pnpm install --frozen-lockfile
+      - name: regenerate and compare
+        run: cargo xtask contract-check
+
   docs:
     name: documentation links
     runs-on: ubuntu-22.04

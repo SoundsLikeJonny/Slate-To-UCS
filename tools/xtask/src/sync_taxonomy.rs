@@ -2,8 +2,7 @@
 
 use std::path::Path;
 
-use sha2::{Digest, Sha256};
-
+use crate::hash::sha256_hex;
 use crate::repo_root;
 
 /// Where the upstream CSV lives, relative to this repository.
@@ -55,13 +54,6 @@ pub fn sync_in(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Lower-case hex SHA-256 of a byte slice.
-#[must_use]
-pub fn sha256_hex(bytes: &[u8]) -> String {
-    let digest = Sha256::digest(bytes);
-    digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 /// Replace the `UCS_SHA256` constant value.
 #[must_use]
 pub fn replace_hash(text: &str, hash: &str) -> String {
@@ -84,14 +76,6 @@ pub fn replace_hash(text: &str, hash: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn hashes_a_known_value() {
-        assert_eq!(
-            sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
 
     #[test]
     fn replaces_the_pinned_hash() {
