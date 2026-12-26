@@ -1,7 +1,7 @@
 //! The Slate window: one instance, one sidecar, one IPC surface.
 //!
 //! Everything that can be tested without a display lives in `slate-shell` and
-//! `slate-engine`. This crate wires those to a window and exposes six commands to the
+//! `slate-engine`. This crate wires those to a window and exposes four commands to the
 //! front end. The engine token never crosses the IPC boundary: the front end asks for
 //! health and predictions, and Rust holds the client.
 

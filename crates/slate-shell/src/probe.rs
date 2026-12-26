@@ -6,18 +6,19 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use slate_audio::{detect, read_header, AudioError, AudioFormat, ChannelLayout};
+use slate_audio::{detect, read_header, AudioError, AudioFormat, ChannelLayout, Chunk};
 
 use crate::ShellError;
 
 /// The header bytes a probe reads before it decides the container.
 ///
 /// The window holds the RIFF header, the `fmt ` chunk and the `data` chunk header of a
-/// recorder's file, so a take past this size is described without its payload.
+/// recorder's file, so a take past this size is described without its payload. A `fmt `
+/// chunk that starts past the window is read from the file by offset, not from this prefix.
 pub const PROBE_HEADER_BYTES: usize = 64 * 1024;
 
 /// The stream parameters a probe reports.
@@ -34,7 +35,10 @@ pub struct ProbeSource {
     /// The container width in bits, when the header declares one.
     pub bits_per_sample: Option<u32>,
     /// The duration in seconds, measured from the data chunk's declared length.
-    pub duration_seconds: f64,
+    ///
+    /// `None` when the `fmt ` chunk declares a zero byte rate, because a duration cannot be
+    /// derived from it and zero would be indistinguishable from an empty take.
+    pub duration_seconds: Option<f64>,
 }
 
 /// What a header probe found.
@@ -49,9 +53,10 @@ pub struct ProbeReply {
 
 /// Describe an audio file from its container header.
 ///
-/// The file is read once, up to [`PROBE_HEADER_BYTES`], and the container is decided from
-/// those bytes and the extension. The audio payload is never read, so a large take costs the
-/// same as a small one.
+/// The file is opened twice: once for the first [`PROBE_HEADER_BYTES`] that decide the
+/// container, and once to walk the chunk table and read the `fmt ` body by offset. The walk
+/// reads each metadata chunk before `data`, up to [`slate_audio::MAX_HEADER_CHUNK_BYTES`]
+/// each. The audio payload is never read, so a large take costs the same as a small one.
 ///
 /// # Errors
 ///
@@ -64,7 +69,7 @@ pub fn probe_file(path: impl AsRef<Path>) -> Result<ProbeReply, ShellError> {
     let extension = path.extension().and_then(OsStr::to_str);
     let format = detect(&header, extension)?;
     let source = match format {
-        AudioFormat::Wav => probe_wave(path, &header)?,
+        AudioFormat::Wav => probe_wave(path)?,
         other => {
             return Err(ShellError::ProbeUnsupported {
                 format: other.as_str(),
@@ -79,12 +84,11 @@ pub fn probe_file(path: impl AsRef<Path>) -> Result<ProbeReply, ShellError> {
 
 /// Read the first [`PROBE_HEADER_BYTES`] of a file, or the whole file when it is shorter.
 fn read_prefix(path: &Path) -> Result<Vec<u8>, AudioError> {
-    let mut file = File::open(path).map_err(|source| io_error(path, source))?;
-    let mut header = vec![0_u8; PROBE_HEADER_BYTES];
-    let read = file
-        .read(&mut header)
+    let file = File::open(path).map_err(|source| io_error(path, source))?;
+    let mut header = Vec::with_capacity(PROBE_HEADER_BYTES);
+    file.take(PROBE_HEADER_BYTES as u64)
+        .read_to_end(&mut header)
         .map_err(|source| io_error(path, source))?;
-    header.truncate(read);
     Ok(header)
 }
 
@@ -97,14 +101,14 @@ fn io_error(path: &Path, source: std::io::Error) -> AudioError {
 }
 
 /// Describe a WAVE, BWF or RF64 file from its chunk table and its `fmt ` chunk.
-fn probe_wave(path: &Path, header: &[u8]) -> Result<ProbeSource, AudioError> {
+fn probe_wave(path: &Path) -> Result<ProbeSource, AudioError> {
     let walk = read_header(path)?;
     let fmt = walk
         .chunks
         .iter()
         .find(|chunk| &chunk.id == b"fmt ")
         .ok_or(AudioError::MissingChunk("fmt "))?;
-    let body = fmt.payload(header);
+    let body = read_fmt_body(path, fmt)?;
     if body.len() < 16 {
         return Err(AudioError::Truncated {
             chunk: "fmt ",
@@ -122,18 +126,40 @@ fn probe_wave(path: &Path, header: &[u8]) -> Result<ProbeSource, AudioError> {
     if sample_rate == 0 {
         return Err(AudioError::NoSampleRate);
     }
+    let data_len = walk
+        .data_len
+        .min(walk.file_len.saturating_sub(walk.data_offset));
     Ok(ProbeSource {
         format: AudioFormat::Wav.as_str(),
         sample_rate,
         channels,
-        layout: layout_of(body, channels).name(),
+        layout: layout_of(&body, channels).name(),
         bits_per_sample: (bits > 0).then_some(u32::from(bits)),
-        duration_seconds: if byte_rate == 0 {
-            0.0
-        } else {
-            walk.data_len as f64 / f64::from(byte_rate)
-        },
+        duration_seconds: (byte_rate != 0).then(|| data_len as f64 / f64::from(byte_rate)),
     })
+}
+
+/// Read the `fmt ` payload from the file by offset.
+///
+/// The probe prefix stops at [`PROBE_HEADER_BYTES`], so a `fmt ` chunk past that window has no
+/// bytes in it. The chunk table already located the payload, so the body is read from the file
+/// rather than reported as truncated.
+fn read_fmt_body(path: &Path, chunk: &Chunk) -> Result<Vec<u8>, AudioError> {
+    let mut file = File::open(path).map_err(|source| io_error(path, source))?;
+    file.seek(SeekFrom::Start(chunk.offset as u64))
+        .map_err(|source| io_error(path, source))?;
+    let mut body = Vec::with_capacity(chunk.len);
+    file.take(chunk.len as u64)
+        .read_to_end(&mut body)
+        .map_err(|source| io_error(path, source))?;
+    if body.len() < chunk.len {
+        return Err(AudioError::Truncated {
+            chunk: "fmt ",
+            claimed: chunk.len as u64,
+            available: body.len() as u64,
+        });
+    }
+    Ok(body)
 }
 
 /// The layout a `fmt ` body declares, falling back to the bare channel count.
@@ -195,6 +221,15 @@ mod tests {
         bytes
     }
 
+    /// Build a WAVE file with `payload_len` zero bytes after the `data` header.
+    fn wav_bytes_with_payload(fmt: &Fmt, payload_len: usize) -> Vec<u8> {
+        let mut bytes = wav_bytes(fmt);
+        bytes.resize(bytes.len() + payload_len, 0);
+        let riff = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&riff.to_le_bytes());
+        bytes
+    }
+
     /// Build a WAVE file whose `fmt ` chunk is the extensible form with a channel mask.
     fn wav_extensible_bytes(mask: u32) -> Vec<u8> {
         let mut bytes = Vec::new();
@@ -231,8 +266,12 @@ mod tests {
     fn probes_a_wave_header_without_reading_the_payload() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut header = fmt();
-        header.data_len = 1_000_000_000;
-        let path = write(dir.path(), "take.wav", &wav_bytes(&header));
+        header.data_len = 192_000;
+        let path = write(
+            dir.path(),
+            "take.wav",
+            &wav_bytes_with_payload(&header, 192_000),
+        );
 
         let reply = probe_file(&path).expect("probe");
 
@@ -242,15 +281,31 @@ mod tests {
         assert_eq!(reply.source.channels, 2);
         assert_eq!(reply.source.layout, "stereo");
         assert_eq!(reply.source.bits_per_sample, Some(24));
+        assert_eq!(reply.source.duration_seconds, Some(1.0));
+    }
+
+    #[test]
+    fn a_data_length_past_the_file_is_clamped_to_the_file_length() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut header = fmt();
+        header.data_len = u32::MAX;
+        let path = write(
+            dir.path(),
+            "take.wav",
+            &wav_bytes_with_payload(&header, 1_000),
+        );
+
+        let reply = probe_file(&path).expect("probe");
+
+        let duration = reply.source.duration_seconds.expect("duration");
         assert!(
-            (reply.source.duration_seconds - 5_208.333).abs() < 0.01,
-            "got {}",
-            reply.source.duration_seconds
+            (duration - 1_000.0 / 192_000.0).abs() < 1e-9,
+            "got {duration}"
         );
     }
 
     #[test]
-    fn a_zero_byte_rate_reports_a_zero_duration() {
+    fn a_zero_byte_rate_reports_no_duration() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut header = fmt();
         header.byte_rate = 0;
@@ -258,7 +313,7 @@ mod tests {
 
         let reply = probe_file(&path).expect("probe");
 
-        assert_eq!(reply.source.duration_seconds, 0.0);
+        assert_eq!(reply.source.duration_seconds, None);
     }
 
     #[test]
@@ -338,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fmt_chunk_past_the_probe_window_is_truncated() {
+    fn probes_a_fmt_chunk_past_the_probe_window() {
         let dir = tempfile::tempdir().expect("temp dir");
         let mut bytes = b"RIFF\x00\x00\x00\x00WAVE".to_vec();
         bytes.extend_from_slice(b"JUNK");
@@ -349,15 +404,11 @@ mod tests {
         bytes[4..8].copy_from_slice(&riff.to_le_bytes());
         let path = write(dir.path(), "take.wav", &bytes);
 
-        let err = probe_file(&path).expect_err("fmt past the window");
+        let reply = probe_file(&path).expect("probe");
 
-        assert!(
-            matches!(
-                err,
-                ShellError::Audio(slate_audio::AudioError::Truncated { chunk: "fmt ", .. })
-            ),
-            "got {err:?}"
-        );
+        assert_eq!(reply.source.sample_rate, 48_000);
+        assert_eq!(reply.source.channels, 2);
+        assert_eq!(reply.source.bits_per_sample, Some(24));
     }
 
     #[test]
@@ -428,7 +479,7 @@ mod tests {
                 channels: 2,
                 layout: "stereo",
                 bits_per_sample: Some(24),
-                duration_seconds: 1.5,
+                duration_seconds: Some(1.5),
             },
         };
 
@@ -451,12 +502,87 @@ mod tests {
             channels: 1,
             layout: "mono",
             bits_per_sample: None,
-            duration_seconds: 0.0,
+            duration_seconds: Some(0.0),
         };
 
         let json = serde_json::to_value(&source).expect("serialise");
 
         assert!(json["bits_per_sample"].is_null());
+    }
+
+    #[test]
+    fn an_absent_duration_serialises_as_null() {
+        let source = ProbeSource {
+            format: "WAVE",
+            sample_rate: 48_000,
+            channels: 1,
+            layout: "mono",
+            bits_per_sample: Some(16),
+            duration_seconds: None,
+        };
+
+        let json = serde_json::to_value(&source).expect("serialise");
+
+        assert!(json["duration_seconds"].is_null());
+    }
+
+    #[test]
+    fn read_prefix_stops_at_the_probe_window() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write(dir.path(), "take.bin", &vec![7_u8; PROBE_HEADER_BYTES + 10]);
+
+        let prefix = read_prefix(&path).expect("prefix");
+
+        assert_eq!(prefix.len(), PROBE_HEADER_BYTES);
+    }
+
+    #[test]
+    fn read_prefix_returns_a_short_file_whole() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write(dir.path(), "take.bin", b"RIFF");
+
+        let prefix = read_prefix(&path).expect("prefix");
+
+        assert_eq!(prefix, b"RIFF");
+    }
+
+    #[test]
+    fn read_fmt_body_reports_a_chunk_past_the_file_end() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write(dir.path(), "take.wav", &wav_bytes(&fmt()));
+        let chunk = Chunk {
+            id: *b"fmt ",
+            offset: 20,
+            len: 1_000,
+        };
+
+        let err = read_fmt_body(&path, &chunk).expect_err("short body");
+
+        assert!(
+            matches!(
+                err,
+                AudioError::Truncated {
+                    chunk: "fmt ",
+                    claimed: 1_000,
+                    available: 24
+                }
+            ),
+            "got {err:?}"
+        );
+    }
+
+    #[test]
+    fn read_fmt_body_reports_an_unreadable_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let chunk = Chunk {
+            id: *b"fmt ",
+            offset: 20,
+            len: 16,
+        };
+
+        let err = read_fmt_body(&dir.path().join("absent.wav"), &chunk).expect_err("missing file");
+
+        assert!(matches!(err, AudioError::Io { .. }), "got {err:?}");
     }
 
     #[cfg(unix)]

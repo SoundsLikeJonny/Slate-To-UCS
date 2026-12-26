@@ -219,6 +219,22 @@ describe("ProbeReplySchema", () => {
     expect(parsed.source.bits_per_sample).toBeNull();
   });
 
+  it("accepts a null duration", () => {
+    const parsed = ProbeReplySchema.parse({
+      path: "/slates/take.wav",
+      source: {
+        format: "WAVE",
+        sample_rate: 48_000,
+        channels: 1,
+        layout: "mono",
+        bits_per_sample: 16,
+        duration_seconds: null,
+      },
+    });
+
+    expect(parsed.source.duration_seconds).toBeNull();
+  });
+
   it("rejects a non-integer sample rate", () => {
     const result = ProbeReplySchema.safeParse({
       path: "/slates/take.wav",

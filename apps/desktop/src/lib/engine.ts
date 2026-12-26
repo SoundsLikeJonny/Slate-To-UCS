@@ -41,7 +41,11 @@ export type EngineErrorKind =
   | "bad_request"
   | "not_found"
   | "schema"
-  | "status";
+  | "status"
+  | "audio"
+  | "probe_unsupported"
+  | "internal"
+  | "not_ready";
 
 /** A failed engine call. */
 export class EngineError extends Error {
@@ -166,6 +170,7 @@ export class EngineClient {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch (cause) {
+      if (cause instanceof EngineError) throw cause;
       throw new EngineError(
         "transport",
         `could not reach the engine at ${this.#endpoint.baseUrl}: ${String(cause)}`,

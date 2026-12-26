@@ -12,12 +12,17 @@ text rather than failing the whole reply.
 matching `slate_tagger::SkipReason::kind()`.
 
 `slate-shell` now probes an audio file from its container header. `probe_file` reads the first
-64 KiB, decides the container with `slate_audio::detect` and returns a `ProbeReply` of the format,
-sample rate, channel count, layout, bit depth and duration, so a large take costs the same as a
-small one. A container whose header does not carry those parameters is refused with
-`ShellError::ProbeUnsupported` instead of being decoded.
+64 KiB to decide the container with `slate_audio::detect`, then walks the chunk table and reads the
+`fmt ` body by offset, so a `fmt ` chunk past the 64 KiB window still probes. It returns a
+`ProbeReply` of the format, sample rate, channel count, layout, bit depth and duration, so a large
+take costs the same as a small one. The duration is clamped to the bytes the file actually holds, so
+a `data` chunk that declares `0xFFFFFFFF` reports the real length instead of about six hours.
+`duration_seconds` is `null` when the `fmt ` chunk declares a zero byte rate. A container whose
+header does not carry those parameters is refused with `ShellError::ProbeUnsupported` instead of
+being decoded.
 
 The Tauri shell exposes `scan_folder` and `probe_file` to the front end, `ipcFetch` routes `POST
-/scan` and `POST /probe` to them, and `schema.ts` validates both replies. The window's capability
-grants `dialog:allow-open` so the folder and file pickers work, and grants no filesystem or shell
-permission.
+/scan` and `POST /probe` to them, and `schema.ts` validates both replies. A rejected command keeps
+its shell kind, so `probe_unsupported` and `audio` reach the UI instead of a false transport
+failure. The window's capability grants `dialog:allow-open` so the folder and file pickers can be
+added, and grants no filesystem or shell permission.

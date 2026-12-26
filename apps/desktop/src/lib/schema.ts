@@ -138,7 +138,7 @@ export const ProbeSourceSchema = z.object({
   channels: z.number().int(),
   layout: z.string(),
   bits_per_sample: z.number().int().nullable(),
-  duration_seconds: z.number(),
+  duration_seconds: z.number().nullable(),
 });
 
 /** The `probe_file` reply. */

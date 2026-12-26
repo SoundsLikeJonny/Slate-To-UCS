@@ -6,7 +6,12 @@
  * client and the token, so every call goes over IPC instead, and this shim presents the
  * same {@link FetchLike} shape {@link EngineClient} already accepts.
  */
-import type { Endpoint, FetchLike } from "./engine.ts";
+import {
+  EngineError,
+  type Endpoint,
+  type EngineErrorKind,
+  type FetchLike,
+} from "./engine.ts";
 
 /**
  * The endpoint the client is constructed with inside Tauri.
@@ -48,6 +53,34 @@ function describe(error: unknown): string {
   return String(error);
 }
 
+/** The kinds the shell's `CommandError` can carry. */
+const SHELL_KINDS: ReadonlySet<string> = new Set([
+  "audio",
+  "probe_unsupported",
+  "internal",
+  "not_ready",
+  "transport",
+]);
+
+/**
+ * The error kind a rejected `invoke` carries.
+ *
+ * The shell names the failure, so the UI can branch on `probe_unsupported` or `audio` instead
+ * of showing every rejection as an unreachable engine. An unknown kind is a transport failure.
+ */
+function kindOf(error: unknown): EngineErrorKind {
+  if (typeof error === "object" && error !== null && "kind" in error) {
+    const kind = (error as { kind: unknown }).kind;
+    if (typeof kind === "string" && SHELL_KINDS.has(kind)) return kind as EngineErrorKind;
+  }
+  return "transport";
+}
+
+/** Wrap a rejected `invoke` so the client re-throws it with its kind intact. */
+function failure(error: unknown): EngineError {
+  return new EngineError(kindOf(error), describe(error));
+}
+
 /** Whether the shell answered that the sidecar has not finished starting. */
 function isNotReady(error: unknown): boolean {
   return (
@@ -56,6 +89,18 @@ function isNotReady(error: unknown): boolean {
     "kind" in error &&
     (error as { kind: unknown }).kind === "not_ready"
   );
+}
+
+/** Parse a JSON request body, or `undefined` when it is not a JSON object. */
+function bodyOf(init: RequestInit | undefined): Record<string, unknown> | undefined {
+  try {
+    const parsed: unknown = JSON.parse(String(init?.body ?? "{}"));
+    return typeof parsed === "object" && parsed !== null
+      ? (parsed as Record<string, unknown>)
+      : undefined;
+  } catch {
+    return undefined;
+  }
 }
 
 /** How long the first health probe waits for a cold sidecar. */
@@ -83,7 +128,7 @@ async function health(bridge: TauriInternals): Promise<Response> {
       return json(await bridge.invoke("health"));
     } catch (error) {
       if (!isNotReady(error) || Date.now() >= deadline) {
-        throw new TypeError(describe(error));
+        throw failure(error);
       }
       await sleep(READY_POLL_MS);
     }
@@ -99,7 +144,7 @@ async function health(bridge: TauriInternals): Promise<Response> {
 export const ipcFetch: FetchLike = async (input, init) => {
   const bridge = internals();
   if (bridge === undefined) {
-    throw new TypeError("the IPC bridge is not available");
+    throw new EngineError("transport", "the IPC bridge is not available");
   }
   const url = new URL(input, "http://ipc.invalid");
   const method = (init?.method ?? "GET").toUpperCase();
@@ -107,42 +152,53 @@ export const ipcFetch: FetchLike = async (input, init) => {
     return health(bridge);
   }
   if (method === "POST" && url.pathname === "/predict") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the predict body is not JSON" }, 400);
+    }
     try {
-      const body = JSON.parse(String(init?.body ?? "{}")) as {
-        texts?: string[];
-        top_k?: number;
-      };
       const reply = await bridge.invoke("predict", {
-        texts: body.texts ?? [],
-        topK: body.top_k,
+        texts: (body["texts"] as string[] | undefined) ?? [],
+        topK: body["top_k"] as number | undefined,
       });
       return json(reply);
     } catch (error) {
-      throw new TypeError(describe(error));
+      throw failure(error);
     }
   }
   if (method === "POST" && url.pathname === "/scan") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the scan body is not JSON" }, 400);
+    }
+    const root = body["root"];
+    if (typeof root !== "string" || root === "") {
+      return json({ message: "the scan body has no root" }, 400);
+    }
     try {
-      const body = JSON.parse(String(init?.body ?? "{}")) as {
-        root?: string;
-        recursive?: boolean;
-      };
       const reply = await bridge.invoke("scan_folder", {
-        root: body.root ?? "",
-        recursive: body.recursive ?? true,
+        root,
+        recursive: (body["recursive"] as boolean | undefined) ?? true,
       });
       return json(reply);
     } catch (error) {
-      throw new TypeError(describe(error));
+      throw failure(error);
     }
   }
   if (method === "POST" && url.pathname === "/probe") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the probe body is not JSON" }, 400);
+    }
+    const path = body["path"];
+    if (typeof path !== "string" || path === "") {
+      return json({ message: "the probe body has no path" }, 400);
+    }
     try {
-      const body = JSON.parse(String(init?.body ?? "{}")) as { path?: string };
-      const reply = await bridge.invoke("probe_file", { path: body.path ?? "" });
+      const reply = await bridge.invoke("probe_file", { path });
       return json(reply);
     } catch (error) {
-      throw new TypeError(describe(error));
+      throw failure(error);
     }
   }
   return json({ message: `no IPC route for ${method} ${url.pathname}` }, 404);

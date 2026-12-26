@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { EngineError } from "./engine.ts";
 import { ipcFetch, isTauri } from "./ipc.ts";
 
 /** Install a stub bridge on the global the window would carry. */
@@ -98,44 +99,54 @@ describe("ipcFetch", () => {
     await expect(response.json()).resolves.toEqual({ path: "/slates/take.wav", source: {} });
   });
 
-  it("turns a rejected scan into a transport failure", async () => {
+  it("keeps the audio kind on a rejected scan", async () => {
     bridge(async () => {
       throw { kind: "audio", message: "not a directory: /slates" };
     });
 
-    await expect(
-      ipcFetch("http://ipc.invalid/scan", {
-        method: "POST",
-        body: JSON.stringify({ root: "/slates" }),
-      }),
-    ).rejects.toThrow("not a directory: /slates");
+    const error = await ipcFetch("http://ipc.invalid/scan", {
+      method: "POST",
+      body: JSON.stringify({ root: "/slates" }),
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).kind).toBe("audio");
+    expect((error as EngineError).message).toBe("not a directory: /slates");
   });
 
-  it("turns a rejected probe into a transport failure", async () => {
+  it("keeps the probe_unsupported kind on a rejected probe", async () => {
     bridge(async () => {
       throw { kind: "probe_unsupported", message: "a FLAC header does not carry the rate" };
     });
 
-    await expect(
-      ipcFetch("http://ipc.invalid/probe", {
-        method: "POST",
-        body: JSON.stringify({ path: "/slates/take.flac" }),
-      }),
-    ).rejects.toThrow("a FLAC header does not carry the rate");
+    const error = await ipcFetch("http://ipc.invalid/probe", {
+      method: "POST",
+      body: JSON.stringify({ path: "/slates/take.flac" }),
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).kind).toBe("probe_unsupported");
   });
 
   it("retries the health probe while the sidecar starts", async () => {
-    let calls = 0;
-    bridge(async () => {
-      calls += 1;
-      if (calls < 3) throw { kind: "not_ready", message: "the engine is still starting" };
-      return { schema_version: 1, warm: true };
-    });
+    vi.useFakeTimers();
+    try {
+      let calls = 0;
+      bridge(async () => {
+        calls += 1;
+        if (calls < 3) throw { kind: "not_ready", message: "the engine is still starting" };
+        return { schema_version: 1, warm: true };
+      });
 
-    const response = await ipcFetch("http://ipc.invalid/health", { method: "GET" });
+      const pending = ipcFetch("http://ipc.invalid/health", { method: "GET" });
+      await vi.advanceTimersByTimeAsync(1_000);
+      const response = await pending;
 
-    expect(calls).toBe(3);
-    await expect(response.json()).resolves.toEqual({ schema_version: 1, warm: true });
+      expect(calls).toBe(3);
+      await expect(response.json()).resolves.toEqual({ schema_version: 1, warm: true });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("does not retry a failure that is not a starting sidecar", async () => {
@@ -151,14 +162,82 @@ describe("ipcFetch", () => {
     expect(calls).toBe(1);
   });
 
-  it("turns a rejected command into a transport failure", async () => {
+  it("keeps the transport kind on a rejected command", async () => {
     bridge(async () => {
       throw { kind: "transport", message: "the engine is still starting" };
     });
 
-    await expect(ipcFetch("http://ipc.invalid/health", { method: "GET" })).rejects.toThrow(
-      "the engine is still starting",
+    const error = await ipcFetch("http://ipc.invalid/health", { method: "GET" }).catch(
+      (caught: unknown) => caught,
     );
+
+    expect((error as EngineError).kind).toBe("transport");
+    expect((error as EngineError).message).toBe("the engine is still starting");
+  });
+
+  it("falls back to transport for a kind the client does not know", async () => {
+    bridge(async () => {
+      throw { kind: "unheard_of", message: "the shell grew a new failure" };
+    });
+
+    const error = await ipcFetch("http://ipc.invalid/health", { method: "GET" }).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect((error as EngineError).kind).toBe("transport");
+    expect((error as EngineError).message).toBe("the shell grew a new failure");
+  });
+
+  it("answers 400 when the scan body has no root", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/scan", {
+      method: "POST",
+      body: JSON.stringify({ recursive: true }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the probe body has no path", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/probe", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the predict body is not JSON", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/predict", {
+      method: "POST",
+      body: "not json",
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the scan body is a JSON scalar", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/scan", {
+      method: "POST",
+      body: "5",
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
   });
 
   it("fails when the bridge is missing", async () => {

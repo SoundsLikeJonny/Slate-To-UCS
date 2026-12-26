@@ -214,6 +214,17 @@ describe("EngineClient failures", () => {
     expect((error as EngineError).message).toContain("127.0.0.1:8731");
   });
 
+  it("re-throws an EngineError from the fetch unchanged", async () => {
+    const failure = new EngineError("probe_unsupported", "a FLAC header does not carry the rate");
+    const fetch: FetchLike = () => Promise.reject(failure);
+    const client = new EngineClient({ endpoint, fetch });
+
+    const error = await client.health().catch((caught: unknown) => caught);
+
+    expect(error).toBe(failure);
+    expect((error as EngineError).kind).toBe("probe_unsupported");
+  });
+
   it("rejects a body that is not JSON", async () => {
     const fetch: FetchLike = () =>
       Promise.resolve(new Response("not json", { status: 200 }));
