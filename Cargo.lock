@@ -672,6 +672,7 @@ dependencies = [
  "serde_json",
  "slate-audio",
  "slate-engine",
+ "slate-tagger",
  "tempfile",
  "thiserror",
 ]

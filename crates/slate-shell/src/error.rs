@@ -2,6 +2,8 @@
 
 use thiserror::Error;
 
+use crate::transcribe::TranscribeError;
+
 /// Everything a shell command can fail with.
 ///
 /// The Tauri crate will map this to the `CommandError` shape the front end receives, so the
@@ -22,6 +24,27 @@ pub enum ShellError {
     /// The engine refused the request or could not answer it.
     #[error(transparent)]
     Engine(#[from] slate_engine::EngineError),
+
+    /// Whisper could not run, or its output could not be read.
+    #[error(transparent)]
+    Transcribe(#[from] TranscribeError),
+
+    /// The tagger refused a plan, a rename or a journal.
+    #[error(transparent)]
+    Tagger(#[from] slate_tagger::TaggerError),
+
+    /// An export could not be written.
+    #[error("{path}: {reason}")]
+    Export {
+        /// The path involved.
+        path: String,
+        /// What went wrong.
+        reason: String,
+    },
+
+    /// The request is not valid.
+    #[error("{0}")]
+    Invalid(String),
 }
 
 impl ShellError {
@@ -32,6 +55,10 @@ impl ShellError {
             Self::Audio(_) => "audio",
             Self::ProbeUnsupported { .. } => "probe_unsupported",
             Self::Engine(error) => error.kind(),
+            Self::Transcribe(_) => "transcribe",
+            Self::Tagger(_) => "rename",
+            Self::Export { .. } => "export",
+            Self::Invalid(_) => "bad_request",
         }
     }
 }

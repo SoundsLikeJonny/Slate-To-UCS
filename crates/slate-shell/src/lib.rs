@@ -14,6 +14,9 @@
 //! - [`picked_path`]: turns a dialog result into the string the front end receives.
 //! - [`parse_slates`], [`taxonomy_search`] and [`taxonomy_entry`]: the engine calls that need
 //!   the token, which stays in Rust.
+//! - [`transcribe_file`]: decodes one file to 16 kHz mono and reads it with whisper.
+//! - [`rename_plan`], [`rename_apply`] and [`rename_undo`]: the tagger's plan, apply and undo.
+//! - [`write_export`]: writes the CSV or JSONL the front end rendered.
 //! - [`InstanceGuard`]: one window per user, enforced with an OS file lock rather than
 //!   a pid file, so a crashed process cannot leave a stale lock behind.
 //! - [`Sidecar`]: where the bundled `ttucs` tree lives and how to start it offline.
@@ -29,22 +32,34 @@
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
 mod error;
+mod export;
 mod instance;
 mod parse;
 mod pick;
 mod probe;
+mod rename;
 mod scan;
 mod sidecar;
 mod taxonomy;
+mod transcribe;
 
 #[cfg(test)]
 pub(crate) mod stub;
 
 pub use error::ShellError;
+pub use export::write_export;
 pub use instance::InstanceGuard;
 pub use parse::parse_slates;
 pub use pick::picked_path;
 pub use probe::{probe_file, ProbeReply, ProbeSource, PROBE_HEADER_BYTES};
+pub use rename::{
+    rename_apply, rename_plan, rename_undo, RenameApplyReply, RenamePlanEntry, RenamePlanReply,
+    RenameRequestInput, RenameUndoReply,
+};
 pub use scan::{scan_folder, ScanReply, ScannedFile, SkippedPath, UnreadablePath};
 pub use sidecar::{default_root, default_timeouts, Sidecar, OFFLINE_ENV};
 pub use taxonomy::{taxonomy_entry, taxonomy_search};
+pub use transcribe::{
+    transcribe_file, output_paths, parse_json, Segment, TranscribeError, Transcript, WhisperConfig,
+    DEFAULT_WHISPER_BIN, DEFAULT_WHISPER_MODEL, WHISPER_BIN_ENV, WHISPER_MODEL_ENV,
+};

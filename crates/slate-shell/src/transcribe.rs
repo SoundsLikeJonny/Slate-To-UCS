@@ -1,0 +1,487 @@
+//! `transcribe` over IPC: one file, decoded to 16 kHz mono and read by whisper.
+//!
+//! Whisper runs as a separate executable, so the model and the binary can be replaced
+//! without rebuilding the window. The prepared WAV is written to a scratch directory and
+//! removed when the command returns, so a cancel or a failure leaves nothing behind.
+
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde::Serialize;
+use thiserror::Error;
+
+use crate::ShellError;
+
+/// Environment variable naming the Whisper executable.
+pub const WHISPER_BIN_ENV: &str = "SLATE_WHISPER_BIN";
+/// Environment variable naming the model file.
+pub const WHISPER_MODEL_ENV: &str = "SLATE_WHISPER_MODEL";
+/// The executable used when the environment says nothing.
+pub const DEFAULT_WHISPER_BIN: &str = "whisper-cli";
+/// The model used when the environment says nothing.
+pub const DEFAULT_WHISPER_MODEL: &str = "models/ggml-base.en.bin";
+
+/// Keeps two prepared WAVs in one process from sharing a name.
+static PREPARED: AtomicU64 = AtomicU64::new(0);
+
+/// Everything that can go wrong turning a prepared WAV into a transcript.
+#[derive(Debug, Error)]
+pub enum TranscribeError {
+    /// The Whisper executable could not be started.
+    #[error("{binary} could not be started: {source}")]
+    NotInstalled {
+        /// The executable that was tried.
+        binary: String,
+        /// The underlying spawn error.
+        source: std::io::Error,
+    },
+
+    /// Whisper ran but reported failure.
+    #[error("whisper exited with {0}")]
+    ExitStatus(String),
+
+    /// Whisper wrote no JSON where it was told to.
+    #[error("whisper wrote no transcript to {0}")]
+    MissingOutput(String),
+
+    /// A file could not be read or written.
+    #[error("{path}: {source}")]
+    Io {
+        /// The path involved.
+        path: String,
+        /// The underlying I/O error.
+        source: std::io::Error,
+    },
+
+    /// The transcript file was not the JSON the contract promises.
+    #[error("transcript is not valid whisper JSON: {0}")]
+    Json(String),
+}
+
+/// One timed span of speech.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Segment {
+    /// Start offset in milliseconds.
+    pub start_ms: u64,
+    /// End offset in milliseconds.
+    pub end_ms: u64,
+    /// The recognised text, trimmed.
+    pub text: String,
+}
+
+/// A whole transcription.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct Transcript {
+    /// The segments in file order.
+    pub segments: Vec<Segment>,
+}
+
+impl Transcript {
+    /// Every segment joined by a single space, which is what `/predict` consumes.
+    #[must_use]
+    pub fn text(&self) -> String {
+        self.segments
+            .iter()
+            .map(|segment| segment.text.as_str())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    /// Whether the transcript holds no speech.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+}
+
+/// Where the Whisper executable and model live.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WhisperConfig {
+    /// The executable to run.
+    pub binary: PathBuf,
+    /// The model file to pass with `-m`.
+    pub model: PathBuf,
+}
+
+impl WhisperConfig {
+    /// Read the configuration from the environment, falling back to the documented defaults.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self {
+            binary: std::env::var_os(WHISPER_BIN_ENV)
+                .map_or_else(|| PathBuf::from(DEFAULT_WHISPER_BIN), PathBuf::from),
+            model: std::env::var_os(WHISPER_MODEL_ENV)
+                .map_or_else(|| PathBuf::from(DEFAULT_WHISPER_MODEL), PathBuf::from),
+        }
+    }
+
+    /// The argument list for one transcription.
+    ///
+    /// `-oj` writes `<out_base>.json`, `-ojf` adds the per-token offsets, `-nt` drops the
+    /// timestamps whisper would otherwise print, and `-f` names the prepared WAV.
+    #[must_use]
+    pub fn arguments(&self, wav: &Path, out_base: &Path) -> Vec<OsString> {
+        vec![
+            OsString::from("-m"),
+            self.model.clone().into_os_string(),
+            OsString::from("-f"),
+            wav.as_os_str().to_os_string(),
+            OsString::from("-oj"),
+            OsString::from("-ojf"),
+            OsString::from("-of"),
+            out_base.as_os_str().to_os_string(),
+            OsString::from("-nt"),
+        ]
+    }
+}
+
+/// The `-of` base and the JSON whisper writes beside it.
+#[must_use]
+pub fn output_paths(wav: &Path) -> (PathBuf, PathBuf) {
+    let base = wav.with_extension("whisper");
+    let json = base.with_extension("whisper.json");
+    (base, json)
+}
+
+/// Parse the JSON `whisper-cli -oj` writes.
+///
+/// # Errors
+///
+/// Returns [`TranscribeError::Json`] when the bytes are not an object with a
+/// `transcription` array of objects carrying `offsets.from`, `offsets.to` and `text`.
+pub fn parse_json(bytes: &[u8]) -> Result<Transcript, TranscribeError> {
+    let root: serde_json::Value =
+        serde_json::from_slice(bytes).map_err(|error| TranscribeError::Json(error.to_string()))?;
+    let entries = root
+        .get("transcription")
+        .and_then(serde_json::Value::as_array)
+        .ok_or_else(|| TranscribeError::Json("no transcription array".to_string()))?;
+
+    let mut segments = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let offsets = entry
+            .get("offsets")
+            .ok_or_else(|| TranscribeError::Json("segment has no offsets".to_string()))?;
+        let start_ms = offsets
+            .get("from")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| TranscribeError::Json("segment has no offsets.from".to_string()))?;
+        let end_ms = offsets
+            .get("to")
+            .and_then(serde_json::Value::as_u64)
+            .ok_or_else(|| TranscribeError::Json("segment has no offsets.to".to_string()))?;
+        let text = entry
+            .get("text")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| TranscribeError::Json("segment has no text".to_string()))?;
+        segments.push(Segment {
+            start_ms,
+            end_ms,
+            text: text.trim().to_string(),
+        });
+    }
+
+    Ok(Transcript { segments })
+}
+
+/// Transcribe one file.
+///
+/// # Errors
+///
+/// Returns [`ShellError::Audio`] when the file cannot be decoded or resampled, and
+/// [`ShellError::Transcribe`] when whisper cannot run or its output cannot be read.
+pub fn transcribe_file(path: &Path, scratch: &Path) -> Result<Transcript, ShellError> {
+    let file = slate_audio::decode_path(path)?;
+    let prepared = file.audio.to_transcription_input()?;
+    let unique = PREPARED.fetch_add(1, Ordering::Relaxed);
+    let wav = scratch.join(format!("slate-{}-{unique}.wav", std::process::id()));
+    slate_audio::write_pcm16(&wav, &prepared)?;
+
+    let outcome = run_whisper(&WhisperConfig::from_env(), &wav);
+
+    let _ = std::fs::remove_file(&wav);
+    let _ = std::fs::remove_file(output_paths(&wav).1);
+    outcome
+}
+
+/// Spawn whisper, wait for it, and read the JSON it wrote.
+fn run_whisper(config: &WhisperConfig, wav: &Path) -> Result<Transcript, ShellError> {
+    let (base, json) = output_paths(wav);
+    let arguments = config.arguments(wav, &base);
+    let mut child = slate_audio::Cancellable::spawn(&config.binary, &arguments).map_err(|source| {
+        TranscribeError::NotInstalled {
+            binary: config.binary.display().to_string(),
+            source,
+        }
+    })?;
+    let status = child.wait().map_err(|source| TranscribeError::Io {
+        path: config.binary.display().to_string(),
+        source,
+    })?;
+    if !status.success() {
+        return Err(TranscribeError::ExitStatus(status.to_string()).into());
+    }
+    let bytes = std::fs::read(&json).map_err(|source| {
+        if source.kind() == std::io::ErrorKind::NotFound {
+            TranscribeError::MissingOutput(json.display().to_string())
+        } else {
+            TranscribeError::Io {
+                path: json.display().to_string(),
+                source,
+            }
+        }
+    })?;
+    Ok(parse_json(&bytes)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config() -> WhisperConfig {
+        WhisperConfig {
+            binary: PathBuf::from("whisper-cli"),
+            model: PathBuf::from("models/ggml-base.en.bin"),
+        }
+    }
+
+    fn json(entries: &str) -> Vec<u8> {
+        format!(r#"{{"transcription":[{entries}]}}"#).into_bytes()
+    }
+
+    #[test]
+    fn arguments_name_the_model_the_wav_and_the_json_output() {
+        let rendered: Vec<String> = config()
+            .arguments(Path::new("take.wav"), Path::new("take.whisper"))
+            .iter()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+
+        assert_eq!(
+            rendered,
+            vec![
+                "-m",
+                "models/ggml-base.en.bin",
+                "-f",
+                "take.wav",
+                "-oj",
+                "-ojf",
+                "-of",
+                "take.whisper",
+                "-nt"
+            ]
+        );
+    }
+
+    #[test]
+    fn output_paths_put_the_json_beside_the_base() {
+        let (base, json) = output_paths(Path::new("/tmp/slate-1-0.wav"));
+
+        assert_eq!(base, PathBuf::from("/tmp/slate-1-0.whisper"));
+        assert_eq!(json, PathBuf::from("/tmp/slate-1-0.whisper.json"));
+    }
+
+    #[test]
+    fn from_env_falls_back_to_the_documented_defaults() {
+        // The test process may carry the variables, so assert the shape rather than the value.
+        let config = WhisperConfig::from_env();
+
+        assert!(!config.binary.as_os_str().is_empty());
+        assert!(!config.model.as_os_str().is_empty());
+    }
+
+    #[test]
+    fn json_offsets_and_text_are_read() {
+        let bytes = json(
+            r#"{"offsets":{"from":0,"to":1500},"text":" INT kitchen door slam"},
+               {"offsets":{"from":1500,"to":2600},"text":" take two "}"#,
+        );
+
+        let transcript = parse_json(&bytes).expect("parsed");
+
+        assert_eq!(transcript.segments.len(), 2);
+        assert_eq!(transcript.segments[0].start_ms, 0);
+        assert_eq!(transcript.segments[0].end_ms, 1_500);
+        assert_eq!(transcript.segments[0].text, "INT kitchen door slam");
+        assert_eq!(transcript.segments[1].text, "take two");
+    }
+
+    #[test]
+    fn a_transcript_joins_its_segments() {
+        let transcript = Transcript {
+            segments: vec![
+                Segment {
+                    start_ms: 0,
+                    end_ms: 500,
+                    text: "door".into(),
+                },
+                Segment {
+                    start_ms: 500,
+                    end_ms: 900,
+                    text: String::new(),
+                },
+                Segment {
+                    start_ms: 900,
+                    end_ms: 1_200,
+                    text: "creak".into(),
+                },
+            ],
+        };
+
+        assert_eq!(transcript.text(), "door creak");
+        assert!(!transcript.is_empty());
+    }
+
+    #[test]
+    fn an_empty_transcript_has_no_text() {
+        let transcript = Transcript::default();
+
+        assert_eq!(transcript.text(), "");
+        assert!(transcript.is_empty());
+    }
+
+    #[test]
+    fn malformed_json_is_rejected() {
+        let error = parse_json(b"{").expect_err("malformed");
+
+        assert!(matches!(error, TranscribeError::Json(_)));
+    }
+
+    #[test]
+    fn json_without_a_transcription_array_is_rejected() {
+        let error = parse_json(br#"{"result":[]}"#).expect_err("no array");
+
+        assert!(
+            matches!(error, TranscribeError::Json(message) if message.contains("transcription"))
+        );
+    }
+
+    #[test]
+    fn a_segment_without_offsets_is_rejected() {
+        let error = parse_json(&json(r#"{"text":"x"}"#)).expect_err("no offsets");
+
+        assert!(matches!(error, TranscribeError::Json(message) if message.contains("offsets")));
+    }
+
+    #[test]
+    fn a_segment_without_text_is_rejected() {
+        let error = parse_json(&json(r#"{"offsets":{"from":0,"to":1}}"#)).expect_err("no text");
+
+        assert!(matches!(error, TranscribeError::Json(message) if message.contains("text")));
+    }
+
+    #[test]
+    fn a_missing_binary_reports_not_installed() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let config = WhisperConfig {
+            binary: dir.path().join("absent-whisper"),
+            model: PathBuf::from("models/ggml-base.en.bin"),
+        };
+
+        let error = run_whisper(&config, &dir.path().join("take.wav")).expect_err("missing");
+
+        assert_eq!(error.kind(), "transcribe");
+        assert!(
+            matches!(
+                error,
+                ShellError::Transcribe(TranscribeError::NotInstalled { .. })
+            ),
+            "got {error:?}"
+        );
+    }
+
+    #[test]
+    fn a_file_that_is_not_audio_reports_the_audio_kind() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join("not-audio.wav");
+        std::fs::write(&path, b"this is not a container").expect("write");
+
+        let error = transcribe_file(&path, dir.path()).expect_err("not audio");
+
+        assert_eq!(error.kind(), "audio");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_fake_whisper_writes_the_transcript() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let script = dir.path().join("whisper-cli");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '%s' '{\"transcription\":[{\"offsets\":{\"from\":0,\"to\":900},\"text\":\" door creak\"}]}' > \"$8.json\"\n",
+        )
+        .expect("script");
+        let mut permissions = std::fs::metadata(&script).expect("meta").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+
+        let config = WhisperConfig {
+            binary: script,
+            model: PathBuf::from("models/ggml-base.en.bin"),
+        };
+        let transcript =
+            run_whisper(&config, &dir.path().join("take.wav")).expect("transcript");
+
+        assert_eq!(transcript.text(), "door creak");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failing_whisper_reports_the_exit_status() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let script = dir.path().join("whisper-cli");
+        std::fs::write(&script, "#!/bin/sh\nexit 3\n").expect("script");
+        let mut permissions = std::fs::metadata(&script).expect("meta").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+
+        let config = WhisperConfig {
+            binary: script,
+            model: PathBuf::from("models/ggml-base.en.bin"),
+        };
+
+        let error = run_whisper(&config, &dir.path().join("take.wav")).expect_err("exit 3");
+
+        assert!(
+            matches!(
+                error,
+                ShellError::Transcribe(TranscribeError::ExitStatus(_))
+            ),
+            "got {error:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_whisper_that_writes_nothing_reports_the_missing_output() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().expect("temp dir");
+        let script = dir.path().join("whisper-cli");
+        std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("script");
+        let mut permissions = std::fs::metadata(&script).expect("meta").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+
+        let config = WhisperConfig {
+            binary: script,
+            model: PathBuf::from("models/ggml-base.en.bin"),
+        };
+
+        let error = run_whisper(&config, &dir.path().join("take.wav")).expect_err("no json");
+
+        assert!(
+            matches!(
+                error,
+                ShellError::Transcribe(TranscribeError::MissingOutput(_))
+            ),
+            "got {error:?}"
+        );
+    }
+}

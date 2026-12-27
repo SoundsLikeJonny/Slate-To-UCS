@@ -2633,8 +2633,20 @@ name = "slate-shell"
 version = "0.1.0"
 dependencies = [
  "serde",
+ "serde_json",
  "slate-audio",
  "slate-engine",
+ "slate-tagger",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "slate-tagger"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "slate-audio",
  "thiserror 2.0.21",
 ]
 

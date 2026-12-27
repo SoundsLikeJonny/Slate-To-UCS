@@ -11,12 +11,13 @@ description = "Desktop shell logic: folder scan, single-instance guard and sidec
 
 [dependencies]
 serde = { workspace = true }
+serde_json = { workspace = true }
 slate-audio = { path = "../slate-audio" }
 slate-engine = { path = "../slate-engine" }
+slate-tagger = { path = "../slate-tagger" }
 thiserror.workspace = true
 
 [dev-dependencies]
-serde_json.workspace = true
 tempfile.workspace = true
 
 [lints]

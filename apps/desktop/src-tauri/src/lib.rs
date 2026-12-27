@@ -1,7 +1,7 @@
 //! The Slate window: one instance, one sidecar, one IPC surface.
 //!
 //! Everything that can be tested without a display lives in `slate-shell` and
-//! `slate-engine`. This crate wires those to a window and exposes nine commands to the
+//! `slate-engine`. This crate wires those to a window and exposes fourteen commands to the
 //! front end. The engine token never crosses the IPC boundary: the front end asks for
 //! health, predictions, parsed slates and taxonomy entries, and Rust holds the client.
 
@@ -12,7 +12,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use slate_engine::{Engine, EngineError, Health, Prediction, SlateFields, TaxonomyEntry};
-use slate_shell::{InstanceGuard, ProbeReply, ScanReply, ShellError, Sidecar};
+use slate_shell::{
+    InstanceGuard, ProbeReply, RenameApplyReply, RenamePlanReply, RenameRequestInput,
+    RenameUndoReply, ScanReply, ShellError, Sidecar, Transcript,
+};
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -200,6 +203,57 @@ fn scan_folder(root: String, recursive: bool) -> Result<ScanReply, CommandError>
     slate_shell::scan_folder(&root, recursive).map_err(Into::into)
 }
 
+/// Transcribe one audio file with whisper.
+///
+/// The prepared WAV goes to the OS temporary directory and is removed before the command
+/// returns, so a cancel or a failure leaves nothing behind. The command is `async` because
+/// a transcription takes seconds and must not block the window's main thread.
+#[tauri::command]
+async fn transcribe(path: String) -> Result<Transcript, CommandError> {
+    let scratch = std::env::temp_dir();
+    slate_shell::transcribe_file(std::path::Path::new(&path), &scratch).map_err(Into::into)
+}
+
+/// Plan a set of renames without touching a file.
+#[tauri::command]
+fn rename_plan(
+    directory: String,
+    requests: Vec<RenameRequestInput>,
+    allow_subfolders: Option<bool>,
+) -> Result<RenamePlanReply, CommandError> {
+    slate_shell::rename_plan(&directory, &requests, allow_subfolders.unwrap_or(false))
+        .map_err(Into::into)
+}
+
+/// Apply a rename plan, writing a journal first.
+#[tauri::command]
+fn rename_apply(
+    directory: String,
+    requests: Vec<RenameRequestInput>,
+    created: String,
+    allow_subfolders: Option<bool>,
+) -> Result<RenameApplyReply, CommandError> {
+    slate_shell::rename_apply(
+        &directory,
+        &requests,
+        &created,
+        allow_subfolders.unwrap_or(false),
+    )
+    .map_err(Into::into)
+}
+
+/// Undo a journal written by `rename_apply`.
+#[tauri::command]
+fn rename_undo(journal: String) -> Result<RenameUndoReply, CommandError> {
+    slate_shell::rename_undo(&journal).map_err(Into::into)
+}
+
+/// Write the CSV or JSONL the front end rendered to a path the save dialog returned.
+#[tauri::command]
+fn export_write(path: String, contents: String) -> Result<usize, CommandError> {
+    slate_shell::write_export(&path, &contents).map_err(Into::into)
+}
+
 /// Describe an audio file from its container header.
 ///
 /// The audio payload is never read, so a large take costs the same as a small one.
@@ -287,7 +341,12 @@ pub fn run() {
             pick_folder,
             pick_file,
             scan_folder,
-            probe_file
+            probe_file,
+            transcribe,
+            rename_plan,
+            rename_apply,
+            rename_undo,
+            export_write
         ])
         .run(tauri::generate_context!())
         .expect("the Slate window failed to start");
