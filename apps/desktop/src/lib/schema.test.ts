@@ -217,6 +217,18 @@ describe("SlateFieldsSchema", () => {
 
     expect(result.success).toBe(false);
   });
+
+  it("rejects a negative sample rate", () => {
+    const result = SlateFieldsSchema.safeParse({ ...slateFields, sample_rate: -1 });
+
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects a null microphones list", () => {
+    const result = SlateFieldsSchema.safeParse({ ...slateFields, microphones: null });
+
+    expect(result.success).toBe(false);
+  });
 });
 
 describe("ParseResponseSchema", () => {

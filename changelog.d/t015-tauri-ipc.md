@@ -42,3 +42,17 @@ The shell's lockfile change is not confined to new packages. `tauri-plugin-dialo
 29 duplicate entries. The resolved tree needs Rust 1.97, because `cargo-platform` 0.3.5 declares
 that version and it is the highest in the graph, so the crate's `rust-version` moves from 1.89 to
 1.97.
+
+`apps/desktop/src/lib/schema.ts` now carries the contract's 18 `SlateFields` fields.
+`SlateFieldsSchema` requires `raw_text` and `description`, and `slate_engine::SlateFields` marks
+both `#[serde(default)]`. `TaxonomyEntrySchema` carries `cat_id`, `category`, `subcategory` and
+`cat_short` with an optional `explanation`. `sample_rate` refuses a negative value, because the
+engine's `Option<u32>` refuses it. Before this, `EngineClient.parse`, `searchTaxonomy` and
+`taxonomyEntry` rejected every real reply, and a prediction carrying a slate failed too.
+
+`ipcFetch` answers 400 instead of throwing for a malformed `%` escape in `GET /taxonomy/{cat_id}`.
+It answers 400 for a `POST /parse` or `POST /predict` body whose `texts` is absent, empty, not a
+list of strings, or holds a blank text. An empty or whitespace-only `limit` on
+`GET /taxonomy/search` now takes the default of 20 instead of becoming 0. The picker routes
+validate their reply through `PickReplySchema`, so a reply that is not a path reaches the UI as a
+`schema` failure rather than as a cancelled dialog.

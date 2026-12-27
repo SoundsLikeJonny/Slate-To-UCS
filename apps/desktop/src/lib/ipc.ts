@@ -133,14 +133,18 @@ function bodyOf(init: RequestInit | undefined): Record<string, unknown> | undefi
 }
 
 /**
- * Whether a body field is a non-empty list of strings.
+ * Whether a body field is a non-empty list of non-blank strings.
  *
- * The shell's `parse` command takes `Vec<String>`, so an absent field would reach the engine
- * as an empty list and a wrong element type would fail deserialisation as a transport error.
+ * The shell's `parse` and `predict` commands take `Vec<String>`, so an absent field would
+ * reach the engine as an empty list and a wrong element type would fail deserialisation as a
+ * transport error. A blank text is refused here because it classifies to nothing and the
+ * recordist sees an empty row instead of a rejected request.
  */
 function isTextList(value: unknown): value is string[] {
   return (
-    Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "string")
+    Array.isArray(value) &&
+    value.length > 0 &&
+    value.every((item) => typeof item === "string" && item.trim() !== "")
   );
 }
 
@@ -237,9 +241,13 @@ export const ipcFetch: FetchLike = async (input, init) => {
     if (body === undefined) {
       return json({ message: "the predict body is not JSON" }, 400);
     }
+    const texts = body["texts"];
+    if (!isTextList(texts)) {
+      return json({ message: "the predict body has no texts" }, 400);
+    }
     try {
       const reply = await bridge.invoke("predict", {
-        texts: (body["texts"] as string[] | undefined) ?? [],
+        texts,
         topK: body["top_k"] as number | undefined,
       });
       return json(reply);
@@ -303,8 +311,8 @@ export const ipcFetch: FetchLike = async (input, init) => {
     if (query === "") {
       return json({ message: "the taxonomy search has no q" }, 400);
     }
-    const raw = url.searchParams.get("limit");
-    const limit = raw === null || raw === "" ? DEFAULT_TAXONOMY_LIMIT : Number(raw);
+    const raw = url.searchParams.get("limit")?.trim() ?? "";
+    const limit = raw === "" ? DEFAULT_TAXONOMY_LIMIT : Number(raw);
     if (!Number.isInteger(limit) || limit < 0) {
       return json({ message: "the taxonomy limit is not a non-negative integer" }, 400);
     }

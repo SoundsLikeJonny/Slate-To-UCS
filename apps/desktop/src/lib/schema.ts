@@ -42,7 +42,7 @@ export const SlateFieldsSchema = z.object({
   mic_types: z.array(z.string()).optional(),
   mic_setup: z.array(z.string()).optional(),
   recorder: z.string().nullable().optional(),
-  sample_rate: z.number().int().nullable().optional(),
+  sample_rate: z.number().int().nonnegative().nullable().optional(),
   bit_depth: z.string().nullable().optional(),
   take: z.string().nullable().optional(),
   scene: z.string().nullable().optional(),

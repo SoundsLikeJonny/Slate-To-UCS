@@ -403,6 +403,71 @@ describe("ipcFetch", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it("answers 400 when a parse text is blank", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/parse", {
+      method: "POST",
+      body: JSON.stringify({ texts: [""] }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when a parse text is only whitespace", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/parse", {
+      method: "POST",
+      body: JSON.stringify({ texts: ["  "] }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the predict texts are not a list of strings", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/predict", {
+      method: "POST",
+      body: JSON.stringify({ texts: "abc" }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the predict texts are empty", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/predict", {
+      method: "POST",
+      body: JSON.stringify({ texts: [] }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when a predict text is blank", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/predict", {
+      method: "POST",
+      body: JSON.stringify({ texts: [""] }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("routes GET /taxonomy/search with the query and the limit", async () => {
     const invoke = vi.fn(async () => ({ schema_version: 1, entries: [] }));
     bridge(invoke);
@@ -455,6 +520,15 @@ describe("ipcFetch", () => {
     expect(invoke).toHaveBeenCalledWith("taxonomy_search", { query: "window", limit: 20 });
   });
 
+  it("defaults the taxonomy limit when the parameter is only whitespace", async () => {
+    const invoke = vi.fn(async () => ({ schema_version: 1, entries: [] }));
+    bridge(invoke);
+
+    await ipcFetch("http://ipc.invalid/taxonomy/search?q=window&limit=%20", { method: "GET" });
+
+    expect(invoke).toHaveBeenCalledWith("taxonomy_search", { query: "window", limit: 20 });
+  });
+
   it("routes GET /taxonomy/{cat_id} with the decoded id", async () => {
     const invoke = vi.fn(async () => ({ schema_version: 1, entry: {} }));
     bridge(invoke);
@@ -463,6 +537,15 @@ describe("ipcFetch", () => {
 
     expect(invoke).toHaveBeenCalledWith("taxonomy_entry", { catId: "WNDWSlam" });
     await expect(response.json()).resolves.toEqual({ schema_version: 1, entry: {} });
+  });
+
+  it("decodes an escaped space in the taxonomy cat_id", async () => {
+    const invoke = vi.fn(async () => ({ schema_version: 1, entry: {} }));
+    bridge(invoke);
+
+    await ipcFetch("http://ipc.invalid/taxonomy/WNDW%20Slam", { method: "GET" });
+
+    expect(invoke).toHaveBeenCalledWith("taxonomy_entry", { catId: "WNDW Slam" });
   });
 
   it("answers 400 when the taxonomy route has no cat_id", async () => {
@@ -526,6 +609,20 @@ describe("ipcFetch", () => {
 
     expect(error).toBeInstanceOf(EngineError);
     expect((error as EngineError).kind).toBe("schema");
+  });
+
+  it("keeps the kind on a rejected picker", async () => {
+    bridge(async () => {
+      throw { kind: "status", message: "the dialog plugin is not installed" };
+    });
+
+    const error = await ipcFetch("http://ipc.invalid/pick/folder", { method: "POST" }).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).kind).toBe("status");
+    expect((error as EngineError).message).toBe("the dialog plugin is not installed");
   });
 
   it("fails when the bridge is missing", async () => {
