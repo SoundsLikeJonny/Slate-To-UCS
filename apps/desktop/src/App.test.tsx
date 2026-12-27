@@ -77,17 +77,30 @@ const scanReply = {
 };
 
 /**
- * A client that answers health, taxonomy, the folder picker, the scan and the probe.
+ * A client that answers health, taxonomy, the folder picker, the scan, the probe and
+ * transcription.
  *
  * `root: null` stands for a cancelled picker, and a non-200 `scanStatus` or `probeStatus`
- * stands for an engine that refuses that route.
+ * stands for an engine that refuses that route. `fail` lists the paths whose transcription
+ * returns 500, and `holdFirst` keeps the first file's transcription in flight until `release`
+ * is called, so a test can cancel mid-run.
  */
 function clientScanning(
   reply: unknown,
-  options: { root?: string | null; scanStatus?: number; probeStatus?: number } = {},
-): { client: EngineClient; calls: ScanCall[] } {
+  options: {
+    root?: string | null;
+    scanStatus?: number;
+    probeStatus?: number;
+    fail?: readonly string[];
+    holdFirst?: boolean;
+  } = {},
+): { client: EngineClient; calls: ScanCall[]; release: () => void } {
   const calls: ScanCall[] = [];
-  const fetch: FetchLike = (input, init) => {
+  let release = (): void => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const fetch: FetchLike = async (input, init) => {
     const url = new URL(input);
     const body: unknown = init?.body === undefined ? undefined : JSON.parse(String(init.body));
     calls.push({ path: url.pathname, body });
@@ -129,13 +142,28 @@ function clientScanning(
             { status: options.probeStatus ?? 200 },
           ),
         );
+      case "/transcribe": {
+        const path = (body as { path: string }).path;
+        if (options.holdFirst === true && path === "/audio/a.wav") await held;
+        if (options.fail?.includes(path) === true) {
+          return new Response(JSON.stringify({ message: "no speech" }), { status: 500 });
+        }
+        return new Response(
+          JSON.stringify({
+            schema_version: 1,
+            segments: [{ start_ms: 0, end_ms: 500, text: `slate for ${path}` }],
+          }),
+        );
+      }
+      case "/transcribe/cancel":
+        return new Response(JSON.stringify({ schema_version: 1, cancelled: true }));
       default:
         return Promise.resolve(
           new Response(JSON.stringify({ message: "unexpected" }), { status: 404 }),
         );
     }
   };
-  return { client: new EngineClient({ endpoint, fetch }), calls };
+  return { client: new EngineClient({ endpoint, fetch }), calls, release: () => release() };
 }
 
 /**
@@ -667,6 +695,87 @@ describe("App folder scan", () => {
     expect(
       screen.getByText("No recordings yet. Drop files or scan a folder."),
     ).toBeInTheDocument();
+  });
+});
+
+describe("App transcription", () => {
+  /** Scan the two fixture files into the queue. */
+  async function scanInto(
+    user: ReturnType<typeof userEvent.setup>,
+    client: EngineClient,
+  ): Promise<void> {
+    render(<App client={client} />);
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
+    await within(screen.getByRole("region", { name: "Queue" })).findByText("a.wav");
+  }
+
+  /** The transcription calls the client received, in order. */
+  function transcribed(calls: readonly ScanCall[]): string[] {
+    return calls
+      .filter((call) => call.path === "/transcribe")
+      .map((call) => (call.body as { path: string }).path);
+  }
+
+  it("transcribes every pending row and shows each status", async () => {
+    const { client, calls } = clientScanning(scanReply);
+    const user = userEvent.setup();
+    await scanInto(user, client);
+
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+
+    const queue = within(screen.getByRole("region", { name: "Queue" }));
+    await waitFor(() => {
+      expect(queue.getAllByText("predicting")).toHaveLength(2);
+    });
+    expect(queue.getByText("2 / 2 transcribed")).toBeInTheDocument();
+    expect(transcribed(calls)).toEqual(["/audio/a.wav", "/audio/b.wav"]);
+  });
+
+  it("cancels the row in flight and leaves nothing transcribing", async () => {
+    const { client, calls, release } = clientScanning(scanReply, { holdFirst: true });
+    const user = userEvent.setup();
+    await scanInto(user, client);
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+
+    const queue = within(screen.getByRole("region", { name: "Queue" }));
+    await waitFor(() => {
+      expect(queue.getByText("transcribing")).toBeInTheDocument();
+    });
+    expect(queue.getByText("1 / 2 transcribed")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Transcribe" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Retry failed" })).toBeDisabled();
+
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    release();
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+    });
+    expect(queue.queryByText("transcribing")).not.toBeInTheDocument();
+    expect(calls.filter((call) => call.path === "/transcribe/cancel")).toEqual([
+      { path: "/transcribe/cancel", body: { path: "/audio/a.wav" } },
+    ]);
+  });
+
+  it("retries only the failed rows", async () => {
+    const { client, calls } = clientScanning(scanReply, { fail: ["/audio/a.wav"] });
+    const user = userEvent.setup();
+    await scanInto(user, client);
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+
+    const queue = within(screen.getByRole("region", { name: "Queue" }));
+    await waitFor(() => {
+      expect(queue.getByText("failed")).toBeInTheDocument();
+    });
+    expect(queue.getByText("predicting")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Retry failed" }));
+
+    await waitFor(() => {
+      expect(transcribed(calls)).toHaveLength(3);
+    });
+    expect(transcribed(calls)).toEqual(["/audio/a.wav", "/audio/b.wav", "/audio/a.wav"]);
+    expect(queue.getByText("predicting")).toBeInTheDocument();
   });
 });
 
