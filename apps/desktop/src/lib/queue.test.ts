@@ -5,6 +5,8 @@ import {
   PREDICT_BATCH_SIZE,
   QUEUE_FILTERS,
   applyOverride,
+  applyPrediction,
+  applySlate,
   applyTranscript,
   chunk,
   clearOverride,
@@ -17,7 +19,9 @@ import {
   filterRows,
   isOverridden,
   matchesFilter,
+  parseQueue,
   pendingTexts,
+  predictQueue,
   rowsFromScan,
   sortByConfidenceAscending,
   summarise,
@@ -31,6 +35,7 @@ import type {
   Prediction,
   ProbeReply,
   ScanReply,
+  SlateFields,
   TaxonomyEntry,
   Transcript,
 } from "./schema.ts";
@@ -54,6 +59,7 @@ function row(overrides: Partial<ReviewRow> = {}): ReviewRow {
     id: "/tmp/a.wav",
     fileName: "a.wav",
     transcript: "door creak",
+    slate: null,
     prediction: prediction(),
     override: null,
     status: "ready",
@@ -384,29 +390,38 @@ describe("chunk", () => {
 });
 
 describe("pendingTexts", () => {
-  it("returns transcripts for ready rows without a prediction", () => {
+  it("selects a row straight out of applyTranscript", () => {
+    const applied = applyTranscript(
+      row({ status: "transcribing", prediction: null }),
+      transcript("door creak"),
+    );
+
+    expect(pendingTexts([applied])).toEqual(["door creak"]);
+  });
+
+  it("skips a row that already has an answer", () => {
     const rows = [
-      row({ id: "1", prediction: null, transcript: "one" }),
+      row({ id: "1", prediction: null, transcript: "one", status: "predicting" }),
       row({ id: "2", transcript: "two" }),
     ];
 
     expect(pendingTexts(rows)).toEqual(["one"]);
   });
 
-  it("skips rows that are not ready", () => {
+  it("skips rows that are not predicting", () => {
     const rows = [row({ prediction: null, transcript: "one", status: "transcribing" })];
     expect(pendingTexts(rows)).toEqual([]);
   });
 
   it("skips rows without a transcript", () => {
-    const rows = [row({ prediction: null, transcript: null })];
+    const rows = [row({ prediction: null, transcript: null, status: "predicting" })];
     expect(pendingTexts(rows)).toEqual([]);
   });
 
   it("preserves queue order", () => {
     const rows = [
-      row({ id: "1", prediction: null, transcript: "first" }),
-      row({ id: "2", prediction: null, transcript: "second" }),
+      row({ id: "1", prediction: null, transcript: "first", status: "predicting" }),
+      row({ id: "2", prediction: null, transcript: "second", status: "predicting" }),
     ];
 
     expect(pendingTexts(rows)).toEqual(["first", "second"]);
@@ -443,6 +458,7 @@ describe("rowsFromScan", () => {
       id: "/slates/a.wav",
       fileName: "a.wav",
       transcript: null,
+      slate: null,
       prediction: null,
       override: null,
       status: "pending",
@@ -668,5 +684,192 @@ describe("transcribeQueue", () => {
     expect(run.cancelled).toBe(false);
     expect(run.rows[1]).toMatchObject({ id: "2", status: "predicting" });
     expect(Object.keys(run.rows)).toEqual(["0", "1"]);
+  });
+});
+
+function slateFields(overrides: Partial<SlateFields> = {}): SlateFields {
+  return { raw_text: "door creak", description: "door creak", ...overrides };
+}
+
+/** A row as `applyTranscript` leaves it: transcribed, and waiting on a prediction. */
+function awaiting(id: string): ReviewRow {
+  return row({
+    id,
+    fileName: `${id}.wav`,
+    transcript: `slate ${id}`,
+    prediction: null,
+    status: "predicting",
+  });
+}
+
+describe("applyPrediction", () => {
+  it("records the answer and marks the row ready", () => {
+    const applied = applyPrediction(row({ status: "predicting", prediction: null }), prediction());
+
+    expect(applied).toMatchObject({ status: "ready", error: null });
+    expect(applied.prediction?.cat_id).toBe("DOORCreak");
+  });
+
+  it("clears a previous error", () => {
+    expect(applyPrediction(row({ status: "failed", error: "boom" }), prediction()).error).toBeNull();
+  });
+
+  it("does not mutate the row", () => {
+    const original = row({ status: "predicting", prediction: null });
+
+    applyPrediction(original, prediction());
+
+    expect(original.prediction).toBeNull();
+  });
+});
+
+describe("applySlate", () => {
+  it("attaches the parsed fields and leaves the rest of the row alone", () => {
+    const original = row();
+
+    expect(applySlate(original, slateFields({ take: "3" }))).toEqual({
+      ...original,
+      slate: slateFields({ take: "3" }),
+    });
+  });
+
+  it("does not mutate the row", () => {
+    const original = row();
+
+    applySlate(original, slateFields());
+
+    expect(original.slate).toBeNull();
+  });
+});
+
+describe("predictQueue", () => {
+  it("splits 33 awaiting rows into batches of 32 and 1", async () => {
+    const rows = Array.from({ length: 33 }, (_, index) => awaiting(`row-${index}`));
+    const predict = vi.fn((texts: readonly string[]) =>
+      Promise.resolve(texts.map((text) => prediction({ text }))),
+    );
+
+    const run = await predictQueue(rows, { predict, onRow: () => undefined });
+
+    expect(predict.mock.calls.map(([texts]) => texts.length)).toEqual([32, 1]);
+    expect(run.rows.every((changed) => changed.status === "ready")).toBe(true);
+  });
+
+  it("lands each prediction on the row it came from", async () => {
+    const rows = [awaiting("a"), awaiting("b")];
+    const predict = vi.fn((texts: readonly string[]) =>
+      Promise.resolve(texts.map((text) => prediction({ cat_id: `CAT_${text}` }))),
+    );
+
+    const run = await predictQueue(rows, { predict, onRow: () => undefined });
+
+    expect(run.rows.map((changed) => changed.prediction?.cat_id)).toEqual([
+      "CAT_slate a",
+      "CAT_slate b",
+    ]);
+  });
+
+  it("fails only the rows a short reply did not cover", async () => {
+    const rows = [awaiting("a"), awaiting("b"), awaiting("c")];
+    const predict = vi.fn(() => Promise.resolve([prediction({ cat_id: "FIRST" })]));
+
+    const run = await predictQueue(rows, { predict, onRow: () => undefined });
+
+    expect(run.rows[0]?.prediction?.cat_id).toBe("FIRST");
+    expect(run.rows[1]).toMatchObject({
+      status: "failed",
+      error: "engine returned 1 predictions for 3 texts",
+    });
+    expect(run.rows[1]?.prediction).toBeNull();
+    expect(run.rows[2]?.status).toBe("failed");
+  });
+
+  it("fails a batch that rejects and continues with the next one", async () => {
+    const rows = Array.from({ length: 33 }, (_, index) => awaiting(`row-${index}`));
+    const predict = vi.fn((texts: readonly string[]) =>
+      texts.length === 32
+        ? Promise.reject(new Error("engine gone"))
+        : Promise.resolve(texts.map(() => prediction())),
+    );
+
+    const run = await predictQueue(rows, { predict, onRow: () => undefined });
+
+    expect(run.rows[0]).toMatchObject({ status: "failed", error: "engine gone" });
+    expect(run.rows[32]?.status).toBe("ready");
+  });
+
+  it("reports every row it changes through the callback", async () => {
+    const seen: ReviewRow[] = [];
+
+    await predictQueue([awaiting("a")], {
+      predict: () => Promise.resolve([prediction()]),
+      onRow: (changed) => seen.push(changed),
+    });
+
+    expect(seen.map((changed) => changed.status)).toEqual(["ready"]);
+  });
+
+  it("does nothing for an empty queue", async () => {
+    const predict = vi.fn(() => Promise.resolve([]));
+
+    const run = await predictQueue([], { predict, onRow: () => undefined });
+
+    expect(run).toEqual({ rows: [] });
+    expect(predict).not.toHaveBeenCalled();
+  });
+
+  it("leaves a row that already has an answer alone", async () => {
+    const predict = vi.fn(() => Promise.resolve([]));
+
+    const run = await predictQueue([row()], { predict, onRow: () => undefined });
+
+    expect(predict).not.toHaveBeenCalled();
+    expect(run.rows[0]?.prediction?.cat_id).toBe("DOORCreak");
+  });
+});
+
+describe("parseQueue", () => {
+  it("parses every transcript in one call and applies the fields by position", async () => {
+    const rows = [awaiting("a"), awaiting("b")];
+    const parse = vi.fn((texts: readonly string[]) =>
+      Promise.resolve(texts.map((text) => slateFields({ description: text }))),
+    );
+
+    const run = await parseQueue(rows, { parse, onRow: () => undefined });
+
+    expect(parse).toHaveBeenCalledTimes(1);
+    expect(parse.mock.calls[0]?.[0]).toEqual(["slate a", "slate b"]);
+    expect(run.rows.map((changed) => changed.slate?.description)).toEqual(["slate a", "slate b"]);
+  });
+
+  it("fails only the rows a short reply did not cover", async () => {
+    const rows = [awaiting("a"), awaiting("b")];
+    const parse = vi.fn(() => Promise.resolve([slateFields()]));
+
+    const run = await parseQueue(rows, { parse, onRow: () => undefined });
+
+    expect(run.rows[0]?.slate).not.toBeNull();
+    expect(run.rows[1]).toMatchObject({
+      status: "failed",
+      error: "engine returned 1 slates for 2 texts",
+    });
+  });
+
+  it("fails every row when the call rejects", async () => {
+    const run = await parseQueue([awaiting("a")], {
+      parse: () => Promise.reject(new Error("engine gone")),
+      onRow: () => undefined,
+    });
+
+    expect(run.rows[0]).toMatchObject({ status: "failed", error: "engine gone" });
+  });
+
+  it("does nothing when no row has a transcript", async () => {
+    const parse = vi.fn(() => Promise.resolve([]));
+
+    const run = await parseQueue([pending("1")], { parse, onRow: () => undefined });
+
+    expect(run).toEqual({ rows: [pending("1")] });
+    expect(parse).not.toHaveBeenCalled();
   });
 });
