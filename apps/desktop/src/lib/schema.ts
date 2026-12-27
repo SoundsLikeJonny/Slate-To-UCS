@@ -161,6 +161,50 @@ export const PickReplySchema = z.object({
   path: z.string().nullable(),
 });
 
+/** One timed span of speech in a transcript. */
+export const TranscriptSegmentSchema = z.object({
+  start_ms: z.number().int().nonnegative(),
+  end_ms: z.number().int().nonnegative(),
+  text: z.string(),
+});
+
+/** The `transcribe` reply. */
+export const TranscriptSchema = z.object({
+  segments: z.array(TranscriptSegmentSchema),
+});
+
+/** One planned rename, carrying the skip identifier and reason only when the row is blocked. */
+export const RenamePlanEntrySchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  skip: z.string().nullable().optional(),
+  reason: z.string().nullable().optional(),
+});
+
+/** The `rename_plan` reply. */
+export const RenamePlanReplySchema = z.object({
+  directory: z.string(),
+  entries: z.array(RenamePlanEntrySchema),
+  actionable: z.number().int().nonnegative(),
+  blocked: z.number().int().nonnegative(),
+});
+
+/** The `rename_apply` reply. */
+export const RenameApplyReplySchema = z.object({
+  renamed: z.number().int().nonnegative(),
+  blocked: z.number().int().nonnegative(),
+  journal: z.string(),
+});
+
+/** The `rename_undo` reply. */
+export const RenameUndoReplySchema = z.object({
+  restored: z.number().int().nonnegative(),
+  already_restored: z.number().int().nonnegative(),
+});
+
+/** The `export_write` reply: the byte count, which crosses IPC as a number. */
+export const ExportReplySchema = z.number().int().nonnegative();
+
 /** Model identity, shown in the About panel. */
 export const ModelInfoSchema = z.object({
   name: z.string(),
@@ -216,6 +260,20 @@ export type ProbeSource = z.infer<typeof ProbeSourceSchema>;
 export type ProbeReply = z.infer<typeof ProbeReplySchema>;
 /** A parsed picker reply. */
 export type PickReply = z.infer<typeof PickReplySchema>;
+/** One timed span of speech. */
+export type TranscriptSegment = z.infer<typeof TranscriptSegmentSchema>;
+/** A parsed transcription. */
+export type Transcript = z.infer<typeof TranscriptSchema>;
+/** One planned rename. */
+export type RenamePlanEntry = z.infer<typeof RenamePlanEntrySchema>;
+/** A parsed rename plan. */
+export type RenamePlanReply = z.infer<typeof RenamePlanReplySchema>;
+/** A parsed rename apply. */
+export type RenameApplyReply = z.infer<typeof RenameApplyReplySchema>;
+/** A parsed rename undo. */
+export type RenameUndoReply = z.infer<typeof RenameUndoReplySchema>;
+/** The byte count an export wrote. */
+export type ExportReply = z.infer<typeof ExportReplySchema>;
 
 /**
  * Whether the server's contract version is one this client implements.

@@ -1,16 +1,22 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  ExportReplySchema,
   HealthSchema,
   ParseResponseSchema,
   PickReplySchema,
   PredictionSchema,
   PredictResponseSchema,
   ProbeReplySchema,
+  RenameApplyReplySchema,
+  RenamePlanEntrySchema,
+  RenamePlanReplySchema,
+  RenameUndoReplySchema,
   SCHEMA_VERSION,
   ScanReplySchema,
   SlateFieldsSchema,
   TaxonomyEntrySchema,
+  TranscriptSchema,
   isSupportedSchemaVersion,
 } from "./schema.ts";
 
@@ -419,5 +425,139 @@ describe("PickReplySchema", () => {
 
   it("rejects a reply without a path", () => {
     expect(PickReplySchema.safeParse({}).success).toBe(false);
+  });
+});
+
+describe("TranscriptSchema", () => {
+  it("parses the segments whisper produced", () => {
+    const parsed = TranscriptSchema.parse({
+      segments: [{ start_ms: 0, end_ms: 900, text: "door creak" }],
+    });
+
+    expect(parsed.segments[0]?.end_ms).toBe(900);
+    expect(parsed.segments[0]?.text).toBe("door creak");
+  });
+
+  it("rejects a negative offset", () => {
+    const result = TranscriptSchema.safeParse({
+      segments: [{ start_ms: -1, end_ms: 0, text: "door" }],
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it("rejects a non-integer offset", () => {
+    const result = TranscriptSchema.safeParse({
+      segments: [{ start_ms: 0.5, end_ms: 0, text: "door" }],
+    });
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("RenamePlanEntrySchema", () => {
+  it("parses an actionable row whose skip and reason are null", () => {
+    const parsed = RenamePlanEntrySchema.parse({
+      from: "/slates/a.wav",
+      to: "/slates/x.wav",
+      skip: null,
+      reason: null,
+    });
+
+    expect(parsed.skip).toBeNull();
+    expect(parsed.reason).toBeNull();
+  });
+
+  it("parses a blocked row with its skip identifier", () => {
+    const parsed = RenamePlanEntrySchema.parse({
+      from: "/slates/a.wav",
+      to: "/slates/b.wav",
+      skip: "collision_with_existing",
+      reason: "b.wav already exists",
+    });
+
+    expect(parsed.skip).toBe("collision_with_existing");
+  });
+
+  it("accepts a row that omits skip and reason", () => {
+    const parsed = RenamePlanEntrySchema.parse({ from: "/slates/a.wav", to: "/slates/x.wav" });
+
+    expect(parsed.skip).toBeUndefined();
+  });
+
+  it("rejects a row without a from", () => {
+    expect(RenamePlanEntrySchema.safeParse({ to: "/slates/x.wav" }).success).toBe(false);
+  });
+});
+
+describe("RenamePlanReplySchema", () => {
+  it("parses a plan with one blocked row", () => {
+    const parsed = RenamePlanReplySchema.parse({
+      directory: "/slates",
+      entries: [
+        {
+          from: "/slates/a.wav",
+          to: "/slates/b.wav",
+          skip: "collision_with_existing",
+          reason: "b.wav already exists",
+        },
+      ],
+      actionable: 0,
+      blocked: 1,
+    });
+
+    expect(parsed.blocked).toBe(1);
+    expect(parsed.entries[0]?.skip).toBe("collision_with_existing");
+  });
+
+  it("rejects a negative actionable count", () => {
+    const result = RenamePlanReplySchema.safeParse({
+      directory: "/slates",
+      entries: [],
+      actionable: -1,
+      blocked: 0,
+    });
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("RenameApplyReplySchema", () => {
+  it("parses an apply that renamed nothing and wrote no journal", () => {
+    const parsed = RenameApplyReplySchema.parse({ renamed: 0, blocked: 1, journal: "" });
+
+    expect(parsed.journal).toBe("");
+  });
+
+  it("rejects a reply without a journal", () => {
+    expect(RenameApplyReplySchema.safeParse({ renamed: 0, blocked: 0 }).success).toBe(false);
+  });
+});
+
+describe("RenameUndoReplySchema", () => {
+  it("parses an undo that restored every name", () => {
+    const parsed = RenameUndoReplySchema.parse({ restored: 2, already_restored: 0 });
+
+    expect(parsed.restored).toBe(2);
+  });
+
+  it("rejects a non-integer count", () => {
+    const result = RenameUndoReplySchema.safeParse({ restored: 1.5, already_restored: 0 });
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("ExportReplySchema", () => {
+  it("parses the byte count the shell wrote", () => {
+    expect(ExportReplySchema.parse(5)).toBe(5);
+  });
+
+  it("rejects a negative byte count", () => {
+    expect(ExportReplySchema.safeParse(-1).success).toBe(false);
+  });
+
+  it("rejects a byte count that is not a number", () => {
+    expect(ExportReplySchema.safeParse("5").success).toBe(false);
   });
 });

@@ -50,6 +50,17 @@ both `#[serde(default)]`. `TaxonomyEntrySchema` carries `cat_id`, `category`, `s
 engine's `Option<u32>` refuses it. Before this, `EngineClient.parse`, `searchTaxonomy` and
 `taxonomyEntry` rejected every real reply, and a prediction carrying a slate failed too.
 
+The shell now exposes transcription, rename and export. `transcribe` runs whisper over a prepared
+WAV in the OS temporary directory and returns a `Transcript` of timed segments, `rename_plan`,
+`rename_apply` and `rename_undo` wrap `slate_tagger`'s plan, apply and undo, and `export_write`
+writes the CSV or JSONL the front end rendered to the path the save dialog returned. `ipcFetch`
+routes `POST /transcribe`, `POST /rename/plan`, `POST /rename/apply`, `POST /rename/undo` and
+`POST /export` to them, and `schema.ts` validates every reply through `TranscriptSchema`,
+`RenamePlanReplySchema`, `RenameApplyReplySchema`, `RenameUndoReplySchema` and `ExportReplySchema`.
+A reply that does not match reaches the UI as a `schema` failure rather than as a blank panel. A
+`requests` value that is not a list of `{from, to}` string pairs is refused with 400, because the
+shell's `Vec<RenameRequestInput>` would otherwise fail deserialisation as a transport error.
+
 `ipcFetch` answers 400 instead of throwing for a malformed `%` escape in `GET /taxonomy/{cat_id}`.
 It answers 400 for a `POST /parse` or `POST /predict` body whose `texts` is absent, empty, not a
 list of strings, or holds a blank text. An empty or whitespace-only `limit` on

@@ -631,3 +631,159 @@ describe("ipcFetch", () => {
     );
   });
 });
+
+/** The five shell routes, with a body, the invoke arguments and a reply that matches. */
+const SHELL_ROUTES = [
+  {
+    route: "/transcribe",
+    command: "transcribe",
+    body: { path: "/slates/take.wav" },
+    args: { path: "/slates/take.wav" },
+    reply: { segments: [{ start_ms: 0, end_ms: 900, text: "door" }] },
+  },
+  {
+    route: "/rename/plan",
+    command: "rename_plan",
+    body: {
+      directory: "/slates",
+      requests: [{ from: "/slates/a.wav", to: "x.wav" }],
+      allow_subfolders: true,
+    },
+    args: {
+      directory: "/slates",
+      requests: [{ from: "/slates/a.wav", to: "x.wav" }],
+      allowSubfolders: true,
+    },
+    reply: {
+      directory: "/slates",
+      entries: [{ from: "/slates/a.wav", to: "/slates/x.wav", skip: null, reason: null }],
+      actionable: 1,
+      blocked: 0,
+    },
+  },
+  {
+    route: "/rename/apply",
+    command: "rename_apply",
+    body: {
+      directory: "/slates",
+      requests: [{ from: "/slates/a.wav", to: "x.wav" }],
+      created: "2026-12-26T00:00:00Z",
+    },
+    args: {
+      directory: "/slates",
+      requests: [{ from: "/slates/a.wav", to: "x.wav" }],
+      created: "2026-12-26T00:00:00Z",
+      allowSubfolders: false,
+    },
+    reply: { renamed: 1, blocked: 0, journal: "/slates/.slate-journal.json" },
+  },
+  {
+    route: "/rename/undo",
+    command: "rename_undo",
+    body: { journal: "/slates/.slate-journal.json" },
+    args: { journal: "/slates/.slate-journal.json" },
+    reply: { restored: 1, already_restored: 0 },
+  },
+  {
+    route: "/export",
+    command: "export_write",
+    body: { path: "/slates/queue.csv", contents: "file\n" },
+    args: { path: "/slates/queue.csv", contents: "file\n" },
+    reply: 5,
+  },
+] as const;
+
+/** Bodies the shell would fail on, with the message the route answers instead. */
+const BAD_SHELL_BODIES: ReadonlyArray<readonly [string, string, string]> = [
+  ["/transcribe", "not json", "the transcribe body is not JSON"],
+  ["/transcribe", "{}", "the transcribe body has no path"],
+  ["/transcribe", '{"path":5}', "the transcribe body has no path"],
+  ["/rename/plan", "not json", "the rename plan body is not JSON"],
+  ["/rename/plan", '{"requests":[]}', "the rename plan body has no directory"],
+  ["/rename/plan", '{"directory":"/slates"}', "the rename plan body has no requests"],
+  ["/rename/plan", '{"directory":"/s","requests":"x"}', "the rename plan body has no requests"],
+  ["/rename/apply", "not json", "the rename apply body is not JSON"],
+  ["/rename/apply", '{"requests":[],"created":"t"}', "the rename apply body has no directory"],
+  ["/rename/apply", '{"directory":"/slates"}', "the rename apply body has no requests"],
+  ["/rename/apply", '{"directory":"/s","requests":[]}', "the rename apply body has no created"],
+  ["/rename/undo", "not json", "the rename undo body is not JSON"],
+  ["/rename/undo", '{"journal":"  "}', "the rename undo body has no journal"],
+  ["/export", "not json", "the export body is not JSON"],
+  ["/export", '{"contents":"file\\n"}', "the export body has no path"],
+  ["/export", '{"path":"/slates/queue.csv","contents":""}', "the export body has no contents"],
+];
+
+/** A valid body per route, with a reply that breaks its schema. */
+const BAD_SHELL_REPLIES = [
+  {
+    route: "/transcribe",
+    body: '{"path":"/slates/take.wav"}',
+    reply: { segments: [{ start_ms: -1, end_ms: 0, text: "door" }] },
+  },
+  {
+    route: "/rename/plan",
+    body: '{"directory":"/slates","requests":[]}',
+    reply: { directory: "/slates", entries: [], actionable: 0 },
+  },
+  {
+    route: "/rename/apply",
+    body: '{"directory":"/slates","requests":[],"created":"t"}',
+    reply: { renamed: 0, blocked: 0 },
+  },
+  { route: "/rename/undo", body: '{"journal":"/slates/j.json"}', reply: { restored: 0 } },
+  { route: "/export", body: '{"path":"/slates/queue.csv","contents":"file\\n"}', reply: "12" },
+] as const;
+
+describe("ipcFetch shell routes", () => {
+  it.each(SHELL_ROUTES)("routes POST $route to $command", async (route) => {
+    const invoke = vi.fn(async () => route.reply);
+    bridge(invoke);
+
+    const response = await ipcFetch(`http://ipc.invalid${route.route}`, {
+      method: "POST",
+      body: JSON.stringify(route.body),
+    });
+
+    expect(invoke).toHaveBeenCalledWith(route.command, route.args);
+    await expect(response.json()).resolves.toEqual(route.reply);
+  });
+
+  it.each(BAD_SHELL_BODIES)("answers 400 for %s with %s", async (route, body, message) => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch(`http://ipc.invalid${route}`, { method: "POST", body });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ message });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it.each(BAD_SHELL_REPLIES)("fails with the schema kind when $route answers off-contract", async (
+    { route, body, reply },
+  ) => {
+    bridge(async () => reply);
+
+    const error = await ipcFetch(`http://ipc.invalid${route}`, { method: "POST", body }).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).kind).toBe("schema");
+  });
+
+  it("keeps the audio kind on a rejected transcribe", async () => {
+    bridge(async () => {
+      throw { kind: "audio", message: "take.wav: not a container this build reads" };
+    });
+
+    const error = await ipcFetch("http://ipc.invalid/transcribe", {
+      method: "POST",
+      body: JSON.stringify({ path: "/slates/take.wav" }),
+    }).catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).kind).toBe("audio");
+    expect((error as EngineError).message).toBe("take.wav: not a container this build reads");
+  });
+});

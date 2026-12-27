@@ -6,13 +6,22 @@
  * client and the token, so every call goes over IPC instead, and this shim presents the
  * same {@link FetchLike} shape {@link EngineClient} already accepts.
  */
+import type { ZodType } from "zod";
+
 import {
   EngineError,
   type Endpoint,
   type EngineErrorKind,
   type FetchLike,
 } from "./engine.ts";
-import { PickReplySchema } from "./schema.ts";
+import {
+  ExportReplySchema,
+  PickReplySchema,
+  RenameApplyReplySchema,
+  RenamePlanReplySchema,
+  RenameUndoReplySchema,
+  TranscriptSchema,
+} from "./schema.ts";
 
 /**
  * The endpoint the client is constructed with inside Tauri.
@@ -149,6 +158,24 @@ function isTextList(value: unknown): value is string[] {
 }
 
 /**
+ * Whether a body field is a list of `{from, to}` string pairs.
+ *
+ * The shell's `rename_plan` and `rename_apply` take `Vec<RenameRequestInput>`, so a wrong
+ * element type would fail deserialisation as a transport error the UI cannot explain. An
+ * empty list is allowed: the shell plans nothing and reports an empty reply.
+ */
+function isRenameRequests(value: unknown): value is { from: string; to: string }[] {
+  return (
+    Array.isArray(value) &&
+    value.every((item: unknown) => {
+      if (typeof item !== "object" || item === null) return false;
+      const request = item as { from?: unknown; to?: unknown };
+      return typeof request.from === "string" && typeof request.to === "string";
+    })
+  );
+}
+
+/**
  * Decode one path segment, or `undefined` when the escape is malformed.
  *
  * `decodeURIComponent` throws a `URIError` for `%ZZ`, and that throw would leave
@@ -193,6 +220,31 @@ async function pick(
     throw failure(error);
   }
   const parsed = PickReplySchema.safeParse({ path: reply });
+  if (!parsed.success) {
+    throw new EngineError("schema", `the ${command} reply did not match the contract`);
+  }
+  return json(parsed.data);
+}
+
+/**
+ * Run one shell command and validate its reply against the contract.
+ *
+ * A reply that does not match is a contract break the UI must see as a schema failure,
+ * the way {@link pick} reports one, rather than as a blank panel.
+ */
+async function invokeChecked<T>(
+  bridge: TauriInternals,
+  command: string,
+  args: Record<string, unknown>,
+  schema: ZodType<T>,
+): Promise<Response> {
+  let reply: unknown;
+  try {
+    reply = await bridge.invoke(command, args);
+  } catch (error) {
+    throw failure(error);
+  }
+  const parsed = schema.safeParse(reply);
   if (!parsed.success) {
     throw new EngineError("schema", `the ${command} reply did not match the contract`);
   }
@@ -343,6 +395,96 @@ export const ipcFetch: FetchLike = async (input, init) => {
   }
   if (method === "POST" && url.pathname === "/pick/file") {
     return pick(bridge, "pick_file");
+  }
+  if (method === "POST" && url.pathname === "/transcribe") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the transcribe body is not JSON" }, 400);
+    }
+    const path = body["path"];
+    if (typeof path !== "string" || path === "") {
+      return json({ message: "the transcribe body has no path" }, 400);
+    }
+    return invokeChecked(bridge, "transcribe", { path }, TranscriptSchema);
+  }
+  if (method === "POST" && url.pathname === "/rename/plan") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the rename plan body is not JSON" }, 400);
+    }
+    const directory = body["directory"];
+    if (typeof directory !== "string" || directory === "") {
+      return json({ message: "the rename plan body has no directory" }, 400);
+    }
+    const requests = body["requests"];
+    if (!isRenameRequests(requests)) {
+      return json({ message: "the rename plan body has no requests" }, 400);
+    }
+    return invokeChecked(
+      bridge,
+      "rename_plan",
+      {
+        directory,
+        requests,
+        allowSubfolders: (body["allow_subfolders"] as boolean | undefined) ?? false,
+      },
+      RenamePlanReplySchema,
+    );
+  }
+  if (method === "POST" && url.pathname === "/rename/apply") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the rename apply body is not JSON" }, 400);
+    }
+    const directory = body["directory"];
+    if (typeof directory !== "string" || directory === "") {
+      return json({ message: "the rename apply body has no directory" }, 400);
+    }
+    const requests = body["requests"];
+    if (!isRenameRequests(requests)) {
+      return json({ message: "the rename apply body has no requests" }, 400);
+    }
+    const created = body["created"];
+    if (typeof created !== "string") {
+      return json({ message: "the rename apply body has no created" }, 400);
+    }
+    return invokeChecked(
+      bridge,
+      "rename_apply",
+      {
+        directory,
+        requests,
+        created,
+        allowSubfolders: (body["allow_subfolders"] as boolean | undefined) ?? false,
+      },
+      RenameApplyReplySchema,
+    );
+  }
+  if (method === "POST" && url.pathname === "/rename/undo") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the rename undo body is not JSON" }, 400);
+    }
+    const journal = body["journal"];
+    if (typeof journal !== "string" || journal.trim() === "") {
+      return json({ message: "the rename undo body has no journal" }, 400);
+    }
+    return invokeChecked(bridge, "rename_undo", { journal }, RenameUndoReplySchema);
+  }
+  if (method === "POST" && url.pathname === "/export") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the export body is not JSON" }, 400);
+    }
+    const path = body["path"];
+    if (typeof path !== "string" || path === "") {
+      return json({ message: "the export body has no path" }, 400);
+    }
+    const contents = body["contents"];
+    if (typeof contents !== "string" || contents === "") {
+      return json({ message: "the export body has no contents" }, 400);
+    }
+    return invokeChecked(bridge, "export_write", { path, contents }, ExportReplySchema);
   }
   return json({ message: `no IPC route for ${method} ${url.pathname}` }, 404);
 };
