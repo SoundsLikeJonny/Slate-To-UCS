@@ -65,6 +65,8 @@ function renderQueue(overrides: Partial<QueuePanelProps> = {}): void {
       onTranscribe={vi.fn()}
       onCancelTranscribe={vi.fn()}
       onRetryFailed={vi.fn()}
+      isPredicting={false}
+      onPredict={vi.fn()}
       {...overrides}
     />,
   );
@@ -352,6 +354,21 @@ describe("QueuePanel", () => {
   it("disables retry when no row failed", () => {
     renderQueue({ rows });
     expect(screen.getByRole("button", { name: "Retry failed" })).toBeDisabled();
+  });
+
+  it("gives each decision its own badge class", () => {
+    renderQueue({
+      rows: [
+        row({ id: "1" }),
+        row({ id: "2", prediction: prediction({ decision: "category_fallback" }) }),
+        row({ id: "3", prediction: prediction({ decision: "unknown" }) }),
+        row({ id: "4", override: "DOORSlid" }),
+      ],
+    });
+    expect(screen.getByText("confident")).toHaveClass("row__badge--confident");
+    expect(screen.getByText("category")).toHaveClass("row__badge--category");
+    expect(screen.getByText("unknown")).toHaveClass("row__badge--unknown");
+    expect(screen.getByText("overridden")).toHaveClass("row__badge--overridden");
   });
 
   it("calls onRetryFailed when a row failed", async () => {

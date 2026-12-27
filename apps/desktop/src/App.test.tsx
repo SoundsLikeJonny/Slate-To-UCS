@@ -76,6 +76,8 @@ const scanReply = {
   unreadable: [],
 };
 
+/** The slate fields `/parse` returns for either fixture file. */
+const slate = { raw_text: "door creak", description: "door creak" };
 /**
  * A client that answers health, taxonomy, the folder picker, the scan, the probe and
  * transcription.
@@ -93,6 +95,8 @@ function clientScanning(
     probeStatus?: number;
     fail?: readonly string[];
     holdFirst?: boolean;
+    holdParse?: boolean;
+    predictShort?: number;
   } = {},
 ): { client: EngineClient; calls: ScanCall[]; release: () => void } {
   const calls: ScanCall[] = [];
@@ -157,6 +161,15 @@ function clientScanning(
       }
       case "/transcribe/cancel":
         return new Response(JSON.stringify({ schema_version: 1, cancelled: true }));
+      case "/parse": {
+        if (options.holdParse === true) await held;
+        return new Response(JSON.stringify({ schema_version: 1, slates: [slate, slate] }));
+      }
+      case "/predict": {
+        const predictions = [predictionFor("DOORCreak"), predictionFor("DOORCreak")];
+        const short = predictions.slice(0, options.predictShort ?? predictions.length);
+        return new Response(JSON.stringify({ schema_version: 1, predictions: short }));
+      }
       default:
         return Promise.resolve(
           new Response(JSON.stringify({ message: "unexpected" }), { status: 404 }),
@@ -699,7 +712,7 @@ describe("App folder scan", () => {
   });
 });
 
-describe("App transcription", () => {
+describe("App pipeline", () => {
   /** Scan the two fixture files into the queue. */
   async function scanInto(
     user: ReturnType<typeof userEvent.setup>,
@@ -726,7 +739,7 @@ describe("App transcription", () => {
 
     const queue = within(screen.getByRole("region", { name: "Queue" }));
     await waitFor(() => {
-      expect(queue.getAllByText("predicting")).toHaveLength(2);
+      expect(queue.getAllByText("confident")).toHaveLength(2);
     });
     expect(queue.getByText("2 / 2 transcribed")).toBeInTheDocument();
     expect(transcribed(calls)).toEqual(["/audio/a.wav", "/audio/b.wav"]);
@@ -753,7 +766,9 @@ describe("App transcription", () => {
       expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
     });
     expect(queue.queryByText("transcribing")).not.toBeInTheDocument();
-    expect(queue.getByText("predicting")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(queue.getByText("confident")).toBeInTheDocument();
+    });
     expect(calls.filter((call) => call.path === "/transcribe/cancel")).toEqual([]);
   });
 
@@ -767,7 +782,9 @@ describe("App transcription", () => {
     await waitFor(() => {
       expect(queue.getByText("failed")).toBeInTheDocument();
     });
-    expect(queue.getByText("predicting")).toBeInTheDocument();
+    await waitFor(() => {
+      expect(queue.getByText("confident")).toBeInTheDocument();
+    });
 
     await user.click(screen.getByRole("button", { name: "Retry failed" }));
 
@@ -775,7 +792,70 @@ describe("App transcription", () => {
       expect(transcribed(calls)).toHaveLength(3);
     });
     expect(transcribed(calls)).toEqual(["/audio/a.wav", "/audio/b.wav", "/audio/a.wav"]);
-    expect(queue.getByText("predicting")).toBeInTheDocument();
+    expect(queue.getAllByText("confident")).toHaveLength(1);
+  });
+
+  it("parses and predicts every transcribed row and shows it ready with a CatID", async () => {
+    const { client, calls } = clientScanning(scanReply);
+    const user = userEvent.setup();
+    await scanInto(user, client);
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+
+    const queue = within(screen.getByRole("region", { name: "Queue" }));
+    await waitFor(() => {
+      expect(queue.getAllByText("confident")).toHaveLength(2);
+    });
+    expect(queue.getAllByText("DOORCreak")).toHaveLength(2);
+    expect(queue.getByText("2 / 2 predicted")).toBeInTheDocument();
+    const texts = ["slate for /audio/a.wav", "slate for /audio/b.wav"];
+    expect(calls.filter((call) => call.path === "/parse").map((call) => call.body)).toEqual([
+      { texts },
+    ]);
+    expect(calls.filter((call) => call.path === "/predict").map((call) => call.body)).toEqual([
+      { texts },
+    ]);
+  });
+
+  it("marks only the rows a short predict reply left uncovered as failed", async () => {
+    const { client } = clientScanning(scanReply, { predictShort: 1 });
+    const user = userEvent.setup();
+    await scanInto(user, client);
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+
+    const queue = within(screen.getByRole("region", { name: "Queue" }));
+    await waitFor(() => {
+      expect(queue.getByText("failed")).toBeInTheDocument();
+    });
+    expect(queue.getAllByText("confident")).toHaveLength(1);
+  });
+
+  it("re-runs only the rows that are predicting", async () => {
+    const { client, calls, release } = clientScanning(scanReply, {
+      fail: ["/audio/a.wav"],
+      holdParse: true,
+    });
+    const user = userEvent.setup();
+    await scanInto(user, client);
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+
+    const queue = within(screen.getByRole("region", { name: "Queue" }));
+    await waitFor(() => {
+      expect(queue.getByText("predicting")).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("button", { name: "Predict" }));
+
+    await waitFor(() => {
+      expect(queue.getByText("confident")).toBeInTheDocument();
+    });
+    expect(calls.filter((call) => call.path === "/predict").map((call) => call.body)).toEqual([
+      { texts: ["slate for /audio/b.wav"] },
+    ]);
+    expect(screen.getByRole("button", { name: "Predict" })).toBeDisabled();
+
+    await act(async () => {
+      release();
+    });
+    expect(queue.getByText("confident")).toBeInTheDocument();
   });
 });
 
