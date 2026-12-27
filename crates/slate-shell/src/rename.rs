@@ -8,7 +8,9 @@
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
-use slate_tagger::{apply, plan_renames, undo, Plan, PlanEntry, PlanOptions, RenameRequest, SkipReason};
+use slate_tagger::{
+    apply, plan_renames, undo, Plan, PlanEntry, PlanOptions, RenameRequest, SkipReason,
+};
 
 use crate::ShellError;
 
@@ -231,7 +233,10 @@ mod tests {
 
         assert_eq!(plan.actionable, 0);
         assert_eq!(plan.blocked, 1);
-        assert_eq!(plan.entries[0].skip.as_deref(), Some("collision_with_existing"));
+        assert_eq!(
+            plan.entries[0].skip.as_deref(),
+            Some("collision_with_existing")
+        );
         assert!(plan.entries[0]
             .reason
             .as_deref()

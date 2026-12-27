@@ -27,9 +27,10 @@ pub fn write_export(path: &str, contents: &str) -> Result<usize, ShellError> {
         .parent()
         .filter(|parent| !parent.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
-    let name = target
-        .file_name()
-        .map_or_else(|| "export".to_string(), |name| name.to_string_lossy().into_owned());
+    let name = target.file_name().map_or_else(
+        || "export".to_string(),
+        |name| name.to_string_lossy().into_owned(),
+    );
     let temporary = parent.join(format!(".{name}.slate-tmp"));
 
     std::fs::write(&temporary, contents).map_err(|source| ShellError::Export {

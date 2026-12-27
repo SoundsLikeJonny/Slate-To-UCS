@@ -60,6 +60,6 @@ pub use scan::{scan_folder, ScanReply, ScannedFile, SkippedPath, UnreadablePath}
 pub use sidecar::{default_root, default_timeouts, Sidecar, OFFLINE_ENV};
 pub use taxonomy::{taxonomy_entry, taxonomy_search};
 pub use transcribe::{
-    transcribe_file, output_paths, parse_json, Segment, TranscribeError, Transcript, WhisperConfig,
+    output_paths, parse_json, transcribe_file, Segment, TranscribeError, Transcript, WhisperConfig,
     DEFAULT_WHISPER_BIN, DEFAULT_WHISPER_MODEL, WHISPER_BIN_ENV, WHISPER_MODEL_ENV,
 };

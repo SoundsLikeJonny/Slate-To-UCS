@@ -210,12 +210,13 @@ pub fn transcribe_file(path: &Path, scratch: &Path) -> Result<Transcript, ShellE
 fn run_whisper(config: &WhisperConfig, wav: &Path) -> Result<Transcript, ShellError> {
     let (base, json) = output_paths(wav);
     let arguments = config.arguments(wav, &base);
-    let mut child = slate_audio::Cancellable::spawn(&config.binary, &arguments).map_err(|source| {
-        TranscribeError::NotInstalled {
-            binary: config.binary.display().to_string(),
-            source,
-        }
-    })?;
+    let mut child =
+        slate_audio::Cancellable::spawn(&config.binary, &arguments).map_err(|source| {
+            TranscribeError::NotInstalled {
+                binary: config.binary.display().to_string(),
+                source,
+            }
+        })?;
     let status = child.wait().map_err(|source| TranscribeError::Io {
         path: config.binary.display().to_string(),
         source,
@@ -423,8 +424,7 @@ mod tests {
             binary: script,
             model: PathBuf::from("models/ggml-base.en.bin"),
         };
-        let transcript =
-            run_whisper(&config, &dir.path().join("take.wav")).expect("transcript");
+        let transcript = run_whisper(&config, &dir.path().join("take.wav")).expect("transcript");
 
         assert_eq!(transcript.text(), "door creak");
     }
