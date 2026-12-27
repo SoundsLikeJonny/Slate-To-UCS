@@ -5,7 +5,14 @@
  * override rules are testable without rendering a component. The components in
  * `app/Queue.tsx` and `app/Inspector.tsx` only call into this module.
  */
-import type { Decision, Prediction, ProbeReply, ScanReply, TaxonomyEntry } from "./schema.ts";
+import type {
+  Decision,
+  Prediction,
+  ProbeReply,
+  ScanReply,
+  TaxonomyEntry,
+  Transcript,
+} from "./schema.ts";
 
 /** How far through the pipeline one file is. */
 export type RowStatus = "pending" | "transcribing" | "predicting" | "ready" | "failed";
@@ -261,4 +268,73 @@ export function summarise(rows: readonly ReviewRow[]): QueueSummary {
     }
   }
   return { total: rows.length, reviewed, overridden, failed, pending };
+}
+
+/** Apply a transcript to a row: the joined segment text, ready for prediction. */
+export function applyTranscript(row: ReviewRow, transcript: Transcript): ReviewRow {
+  return {
+    ...row,
+    transcript: transcript.segments.map((segment) => segment.text).join(" "),
+    status: "predicting",
+    error: null,
+  };
+}
+
+/** Mark a row failed with the message the UI shows. */
+export function failRow(row: ReviewRow, error: string): ReviewRow {
+  return { ...row, status: "failed", error };
+}
+
+/** Progress for the status bar: a row counts as done once it is past `pending`. */
+export function transcriptionProgress(rows: readonly ReviewRow[]): {
+  done: number;
+  total: number;
+} {
+  return { done: rows.filter((row) => row.status !== "pending").length, total: rows.length };
+}
+
+/**
+ * Transcribe every pending row, one at a time, in queue order.
+ *
+ * `deps` supplies the engine calls, the cancel flag and the row callback, so a test drives
+ * the run with stubs and no timers. A cancel stops the run after the row in flight, which
+ * goes back to `pending`; a failed row is marked and the run continues.
+ */
+export async function transcribeQueue(
+  rows: readonly ReviewRow[],
+  deps: {
+    transcribe: (path: string) => Promise<Transcript>;
+    cancelTranscribe: (path: string) => Promise<boolean>;
+    isCancelled: () => boolean;
+    onRow: (row: ReviewRow) => void;
+  },
+): Promise<{ rows: ReviewRow[]; cancelled: boolean }> {
+  const current = [...rows];
+  const emit = (row: ReviewRow): void => {
+    const index = current.findIndex((candidate) => candidate.id === row.id);
+    if (index >= 0) current[index] = row;
+    deps.onRow(row);
+  };
+  for (const row of rows) {
+    if (row.status !== "pending") continue;
+    if (deps.isCancelled()) return { rows: current, cancelled: true };
+    const transcribing: ReviewRow = { ...row, status: "transcribing", error: null };
+    emit(transcribing);
+    try {
+      emit(applyTranscript(transcribing, await deps.transcribe(row.id)));
+    } catch (error) {
+      if ((error as { kind?: unknown } | null)?.kind !== "cancelled") {
+        emit(failRow(transcribing, error instanceof Error ? error.message : String(error)));
+        continue;
+      }
+      emit({ ...row, status: "pending", error: null });
+      await deps.cancelTranscribe(row.id);
+      return { rows: current, cancelled: true };
+    }
+    if (deps.isCancelled()) {
+      await deps.cancelTranscribe(row.id);
+      return { rows: current, cancelled: true };
+    }
+  }
+  return { rows: current, cancelled: false };
 }
