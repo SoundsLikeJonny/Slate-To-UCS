@@ -14,7 +14,8 @@
 //! - [`picked_path`]: turns a dialog result into the string the front end receives.
 //! - [`parse_slates`], [`taxonomy_search`], [`taxonomy_entry`] and [`shutdown`]: the engine
 //!   calls that need the token, which stays in Rust.
-//! - [`transcribe_file`]: decodes one file to 16 kHz mono and reads it with whisper.
+//! - [`transcribe_file`]: decodes one file to 16 kHz mono and reads it with whisper, and
+//!   [`cancel_transcribe`]: stops a run that is in flight.
 //! - [`rename_plan`], [`rename_apply`] and [`rename_undo`]: the tagger's plan, apply and undo.
 //! - [`write_export`]: writes the CSV or JSONL the front end rendered.
 //! - [`InstanceGuard`]: one window per user, enforced with an OS file lock rather than
@@ -62,6 +63,7 @@ pub use shutdown::{shutdown, ShutdownReply};
 pub use sidecar::{default_root, default_timeouts, Sidecar, OFFLINE_ENV};
 pub use taxonomy::{taxonomy_entry, taxonomy_search};
 pub use transcribe::{
-    output_paths, parse_json, transcribe_file, Segment, TranscribeError, Transcript, WhisperConfig,
-    DEFAULT_WHISPER_BIN, DEFAULT_WHISPER_MODEL, WHISPER_BIN_ENV, WHISPER_MODEL_ENV,
+    cancel_transcribe, output_paths, parse_json, transcribe_file, Segment, TranscribeError,
+    Transcript, WhisperConfig, DEFAULT_WHISPER_BIN, DEFAULT_WHISPER_MODEL, WHISPER_BIN_ENV,
+    WHISPER_MODEL_ENV,
 };

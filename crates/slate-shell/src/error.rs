@@ -55,6 +55,7 @@ impl ShellError {
             Self::Audio(_) => "audio",
             Self::ProbeUnsupported { .. } => "probe_unsupported",
             Self::Engine(error) => error.kind(),
+            Self::Transcribe(TranscribeError::Cancelled) => "cancelled",
             Self::Transcribe(_) => "transcribe",
             Self::Tagger(_) => "rename",
             Self::Export { .. } => "export",
@@ -111,5 +112,13 @@ mod tests {
             error.to_string(),
             "ttucs serve did not become warm within 60 seconds"
         );
+    }
+
+    #[test]
+    fn a_cancelled_transcription_reports_its_own_kind() {
+        let error = ShellError::Transcribe(TranscribeError::Cancelled);
+
+        assert_eq!(error.kind(), "cancelled");
+        assert_eq!(error.to_string(), "transcription cancelled");
     }
 }

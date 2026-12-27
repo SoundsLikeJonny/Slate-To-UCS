@@ -3,15 +3,26 @@
 //! Whisper runs as a separate executable, so the model and the binary can be replaced
 //! without rebuilding the window. The prepared WAV is written to a scratch directory and
 //! removed when the command returns, so a cancel or a failure leaves nothing behind.
+//!
+//! A run is registered under its source path while whisper is alive, so [`cancel_transcribe`]
+//! can reach the child from another thread while the transcribing thread polls it.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use serde::Serialize;
 use thiserror::Error;
 
 use crate::ShellError;
+
+/// How long the transcribing thread waits between two `try_wait` polls.
+///
+/// This is cancellation latency, not a race fix: the cancel flag is read on every pass, so a
+/// cancel is observed within one interval, and no poll can miss a flag that was already set.
+const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Environment variable naming the Whisper executable.
 pub const WHISPER_BIN_ENV: &str = "SLATE_WHISPER_BIN";
@@ -57,6 +68,91 @@ pub enum TranscribeError {
     /// The transcript file was not the JSON the contract promises.
     #[error("transcript is not valid whisper JSON: {0}")]
     Json(String),
+
+    /// The recordist cancelled the run before whisper finished.
+    #[error("transcription cancelled")]
+    Cancelled,
+}
+
+/// A lock guard, with a poisoned lock recovered rather than propagated.
+///
+/// Nothing panics while these locks are held, so poisoning can only come from a panic in an
+/// unrelated frame; refusing to cancel afterwards would leave whisper running.
+fn recovered<T>(lock: std::sync::LockResult<MutexGuard<'_, T>>) -> MutexGuard<'_, T> {
+    match lock {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    }
+}
+
+/// One transcription that whisper is still running.
+#[derive(Debug)]
+struct Running {
+    cancelled: AtomicBool,
+    child: Mutex<slate_audio::Cancellable>,
+}
+
+impl Running {
+    /// The child, so a cancel can reach it while the transcribing thread polls it.
+    fn child(&self) -> MutexGuard<'_, slate_audio::Cancellable> {
+        recovered(self.child.lock())
+    }
+}
+
+/// The runs in flight, keyed by the source path the recordist sees.
+fn registry() -> MutexGuard<'static, HashMap<PathBuf, Arc<Running>>> {
+    static REGISTRY: OnceLock<Mutex<HashMap<PathBuf, Arc<Running>>>> = OnceLock::new();
+    recovered(REGISTRY.get_or_init(|| Mutex::new(HashMap::new())).lock())
+}
+
+/// The registry entry for one run, removed when the run ends however it ends.
+struct Registration {
+    path: PathBuf,
+    running: Arc<Running>,
+}
+
+impl Registration {
+    /// Register a freshly spawned child under `path`.
+    fn start(path: &Path, child: slate_audio::Cancellable) -> Self {
+        let running = Arc::new(Running {
+            cancelled: AtomicBool::new(false),
+            child: Mutex::new(child),
+        });
+        registry().insert(path.to_path_buf(), Arc::clone(&running));
+        Self {
+            path: path.to_path_buf(),
+            running,
+        }
+    }
+}
+
+impl Drop for Registration {
+    fn drop(&mut self) {
+        let mut registry = registry();
+        // A second run for the same path replaces the first entry, so only remove the entry
+        // this registration inserted.
+        if registry
+            .get(&self.path)
+            .is_some_and(|running| Arc::ptr_eq(running, &self.running))
+        {
+            registry.remove(&self.path);
+        }
+    }
+}
+
+/// Ask the run for `path` to stop, reporting whether one was in flight.
+///
+/// The flag is set here and the transcribing thread kills and reaps the child on its next
+/// poll, so this returns without waiting for whisper to exit.
+pub fn cancel_transcribe(path: &Path) -> bool {
+    let running = registry().get(path).map(Arc::clone);
+    match running {
+        Some(running) => {
+            running.cancelled.store(true, Ordering::SeqCst);
+            true
+        }
+        None => false,
+    }
 }
 
 /// One timed span of speech.
@@ -188,10 +284,14 @@ pub fn parse_json(bytes: &[u8]) -> Result<Transcript, TranscribeError> {
 
 /// Transcribe one file.
 ///
+/// The run is registered under `path`, so [`cancel_transcribe`] can stop it from another
+/// thread.
+///
 /// # Errors
 ///
-/// Returns [`ShellError::Audio`] when the file cannot be decoded or resampled, and
-/// [`ShellError::Transcribe`] when whisper cannot run or its output cannot be read.
+/// Returns [`ShellError::Audio`] when the file cannot be decoded or resampled,
+/// [`ShellError::Transcribe`] when whisper cannot run or its output cannot be read, and
+/// [`TranscribeError::Cancelled`] when the run was cancelled.
 pub fn transcribe_file(path: &Path, scratch: &Path) -> Result<Transcript, ShellError> {
     let file = slate_audio::decode_path(path)?;
     let prepared = file.audio.to_transcription_input()?;
@@ -199,28 +299,46 @@ pub fn transcribe_file(path: &Path, scratch: &Path) -> Result<Transcript, ShellE
     let wav = scratch.join(format!("slate-{}-{unique}.wav", std::process::id()));
     slate_audio::write_pcm16(&wav, &prepared)?;
 
-    let outcome = run_whisper(&WhisperConfig::from_env(), &wav);
+    let outcome = run_whisper(&WhisperConfig::from_env(), path, &wav);
 
     let _ = std::fs::remove_file(&wav);
     let _ = std::fs::remove_file(output_paths(&wav).1);
     outcome
 }
 
-/// Spawn whisper, wait for it, and read the JSON it wrote.
-fn run_whisper(config: &WhisperConfig, wav: &Path) -> Result<Transcript, ShellError> {
+/// Spawn whisper, poll it until it exits or the run is cancelled, and read the JSON it wrote.
+fn run_whisper(
+    config: &WhisperConfig,
+    source: &Path,
+    wav: &Path,
+) -> Result<Transcript, ShellError> {
     let (base, json) = output_paths(wav);
     let arguments = config.arguments(wav, &base);
-    let mut child =
-        slate_audio::Cancellable::spawn(&config.binary, &arguments).map_err(|source| {
-            TranscribeError::NotInstalled {
-                binary: config.binary.display().to_string(),
-                source,
-            }
-        })?;
-    let status = child.wait().map_err(|source| TranscribeError::Io {
-        path: config.binary.display().to_string(),
-        source,
+    let child = slate_audio::Cancellable::spawn(&config.binary, &arguments).map_err(|source| {
+        TranscribeError::NotInstalled {
+            binary: config.binary.display().to_string(),
+            source,
+        }
     })?;
+    let registration = Registration::start(source, child);
+    let running = Arc::clone(&registration.running);
+    let status = loop {
+        if running.cancelled.load(Ordering::SeqCst) {
+            let _ = running.child().cancel();
+            return Err(TranscribeError::Cancelled.into());
+        }
+        match running.child().try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => std::thread::sleep(POLL_INTERVAL),
+            Err(source) => {
+                return Err(TranscribeError::Io {
+                    path: config.binary.display().to_string(),
+                    source,
+                }
+                .into())
+            }
+        }
+    };
     if !status.success() {
         return Err(TranscribeError::ExitStatus(status.to_string()).into());
     }
