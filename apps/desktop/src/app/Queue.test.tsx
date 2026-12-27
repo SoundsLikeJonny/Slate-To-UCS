@@ -369,6 +369,15 @@ describe("QueuePanel", () => {
     expect(screen.getByText("category")).toHaveClass("row__badge--category");
     expect(screen.getByText("unknown")).toHaveClass("row__badge--unknown");
     expect(screen.getByText("overridden")).toHaveClass("row__badge--overridden");
+    // jsdom cannot read the stylesheet, so the distinctness is pinned here: one badge class
+    // per row, and a different one for each of the four labels.
+    const badges = ["confident", "category", "unknown", "overridden"].map(
+      (label) => screen.getByText(label).className,
+    );
+    expect(new Set(badges).size).toBe(4);
+    for (const className of badges) {
+      expect(className.match(/row__badge--/g)).toHaveLength(1);
+    }
   });
 
   it("calls onRetryFailed when a row failed", async () => {

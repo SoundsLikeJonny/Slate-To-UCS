@@ -463,11 +463,15 @@ export async function predictQueue(
 }
 
 /**
- * Parse the slate fields of every row that has a transcript, in one call.
+ * Parse the slate fields of every row awaiting prediction, in one call.
  *
- * `/parse` takes the whole list at once, so the fields come back in the order the texts were
- * sent and are applied by position. A reply shorter than the list fails the rows it did not
- * cover, for the same reason {@link predictQueue} does. The promise always resolves.
+ * A row awaits prediction while it is `predicting`, the state `applyTranscript` leaves it in —
+ * the same selection {@link pendingPredictions} makes, so the two phases after a transcription
+ * run see the same rows. A row the queue already shows as ready is not re-parsed, and a parse
+ * failure cannot mark a reviewed row failed. `/parse` takes the whole list at once, so the
+ * fields come back in the order the texts were sent and are applied by position. A reply
+ * shorter than the list fails the rows it did not cover, for the same reason
+ * {@link predictQueue} does. The promise always resolves.
  */
 export async function parseQueue(
   rows: readonly ReviewRow[],
@@ -478,7 +482,7 @@ export async function parseQueue(
 ): Promise<{ rows: ReviewRow[] }> {
   const current = [...rows];
   const emit = rowEmitter(current, deps.onRow);
-  const targets = transcribed(rows);
+  const targets = transcribed(rows).filter((pair) => pair.row.status === "predicting");
   if (targets.length === 0) return { rows: current };
   let slates: SlateFields[];
   try {

@@ -856,6 +856,7 @@ describe("App pipeline", () => {
       release();
     });
     expect(queue.getByText("confident")).toBeInTheDocument();
+    expect(calls.filter((call) => call.path === "/predict")).toHaveLength(1);
   });
 });
 

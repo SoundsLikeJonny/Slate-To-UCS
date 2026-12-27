@@ -205,6 +205,9 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
   const [transcription, setTranscription] = useState<TranscriptionState>(IDLE_TRANSCRIPTION);
   const [isPredicting, setIsPredicting] = useState(false);
   const cancelRef = useRef(false);
+  // The table's latest rows, kept beside the state: a run's working copy goes stale the
+  // moment another run writes to the table, so every merge reads the mirror instead.
+  const rowsRef = useRef<readonly ReviewRow[]>([]);
 
   useEffect(() => {
     if (client === undefined) {
@@ -241,9 +244,20 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
 
   const selected = rows.find((row) => row.id === selectedId) ?? null;
 
+  /**
+   * Set the table and its mirror together, so a reader of the mirror never lags the table.
+   *
+   * Every write to `rows` goes through here; a write that bypassed the mirror would leave a
+   * merge reading the row the table held before the write.
+   */
+  function writeRows(next: readonly ReviewRow[]): void {
+    rowsRef.current = next;
+    setRows(next);
+  }
+
   /** Replace one row, leaving the rest of the queue untouched. */
   function replaceRow(next: ReviewRow): void {
-    setRows((current) => current.map((row) => (row.id === next.id ? next : row)));
+    writeRows(rowsRef.current.map((row) => (row.id === next.id ? next : row)));
   }
 
   /**
@@ -270,7 +284,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
           }
         }),
       );
-      setRows(probed);
+      writeRows(probed);
       setScan((current) => ({
         ...current,
         skipped: reply.skipped.length,
@@ -321,11 +335,13 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
   /**
    * Fold one emitted row into a run's working copy and into the table.
    *
-   * A parse reply can land after a predict run has already answered the same row, so a row
-   * that arrives without an answer keeps the one the table already holds.
+   * A parse reply can land after a manual Predict has already answered the same row in the
+   * table, so the row the merge keeps the answer of is read from `rowsRef` — the table's
+   * latest state — and not from the run's own working copy, which no longer knows what the
+   * user sees. A row that arrives without an answer keeps the one the table already holds.
    */
   function mirrorRow(rows: readonly ReviewRow[], row: ReviewRow): readonly ReviewRow[] {
-    const held = rows.find((candidate) => candidate.id === row.id);
+    const held = rowsRef.current.find((candidate) => candidate.id === row.id);
     const merged =
       held !== undefined && held.prediction !== null && row.prediction === null
         ? { ...row, prediction: held.prediction, status: held.status }
@@ -354,7 +370,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
     const reset = rows.map((row): ReviewRow =>
       row.status === "failed" ? { ...row, status: "pending", error: null } : row,
     );
-    setRows(reset);
+    writeRows(reset);
     void runTranscription(reset);
   }
 
@@ -400,7 +416,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
                     isPredicting={isPredicting}
                     onPredict={() => void runPrediction(rows)}
                     onDropFiles={(names) => {
-                      setRows((current) => [...current, ...names.map(droppedRow)]);
+                      writeRows([...rowsRef.current, ...names.map(droppedRow)]);
                     }}
                   />
                   <ExportPanel rows={rows} onExport={() => undefined} />

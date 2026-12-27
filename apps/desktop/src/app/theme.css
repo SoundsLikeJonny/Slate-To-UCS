@@ -297,7 +297,11 @@ button {
   border: 1px solid var(--border);
 }
 
-.row__badge--unknown,
+.row__badge--unknown {
+  border-color: var(--danger);
+  color: var(--danger);
+}
+
 .row__badge--category {
   border-color: var(--warn);
   color: var(--warn);

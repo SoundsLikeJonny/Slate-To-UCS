@@ -711,7 +711,9 @@ describe("applyPrediction", () => {
   });
 
   it("clears a previous error", () => {
-    expect(applyPrediction(row({ status: "failed", error: "boom" }), prediction()).error).toBeNull();
+    expect(
+      applyPrediction(row({ status: "failed", error: "boom" }), prediction()).error,
+    ).toBeNull();
   });
 
   it("does not mutate the row", () => {
@@ -871,5 +873,18 @@ describe("parseQueue", () => {
 
     expect(run).toEqual({ rows: [pending("1")] });
     expect(parse).not.toHaveBeenCalled();
+  });
+
+  it("sends only a predicting row to the engine, not one that is already ready", async () => {
+    const rows = [row({ id: "done", transcript: "slate done" }), awaiting("wait")];
+    const parse = vi.fn((texts: readonly string[]) =>
+      Promise.resolve(texts.map((text) => slateFields({ description: text }))),
+    );
+
+    const run = await parseQueue(rows, { parse, onRow: () => undefined });
+
+    expect(parse.mock.calls[0]?.[0]).toEqual(["slate wait"]);
+    expect(run.rows[0]?.slate).toBeNull();
+    expect(run.rows[1]?.slate?.description).toBe("slate wait");
   });
 });
