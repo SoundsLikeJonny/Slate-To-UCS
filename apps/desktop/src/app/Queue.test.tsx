@@ -1,7 +1,18 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
-import { OVERSCAN, ROW_HEIGHT, QueuePanel, confidencePercent, decisionLabel, visibleRange } from "./Queue.tsx";
+import {
+  IDLE_SCAN,
+  OVERSCAN,
+  ROW_HEIGHT,
+  QueuePanel,
+  confidencePercent,
+  decisionLabel,
+  durationLabel,
+  emptyText,
+  visibleRange,
+  type QueuePanelProps,
+} from "./Queue.tsx";
 import type { ReviewRow } from "../lib/queue.ts";
 import type { Prediction } from "../lib/schema.ts";
 
@@ -28,8 +39,27 @@ function row(overrides: Partial<ReviewRow> = {}): ReviewRow {
     override: null,
     status: "ready",
     error: null,
+    durationSeconds: null,
     ...overrides,
   };
+}
+
+/** Render the panel with every prop a test does not care about filled in. */
+function renderQueue(overrides: Partial<QueuePanelProps> = {}): void {
+  render(
+    <QueuePanel
+      rows={[]}
+      filter="all"
+      selectedId={null}
+      onFilterChange={vi.fn()}
+      onSelect={vi.fn()}
+      onDropFiles={vi.fn()}
+      scan={IDLE_SCAN}
+      onScan={vi.fn()}
+      onRecursiveChange={vi.fn()}
+      {...overrides}
+    />,
+  );
 }
 
 describe("visibleRange", () => {
@@ -106,6 +136,30 @@ describe("confidencePercent", () => {
   });
 });
 
+describe("durationLabel", () => {
+  it("shows a probed length in seconds", () => {
+    expect(durationLabel(1.54)).toBe("1.5s");
+  });
+
+  it("shows an em dash without a length", () => {
+    expect(durationLabel(null)).toBe("—");
+  });
+});
+
+describe("emptyText", () => {
+  it("says an empty folder holds no audio", () => {
+    expect(emptyText(0, true)).toBe("That folder has no audio files.");
+  });
+
+  it("says nothing has been added yet", () => {
+    expect(emptyText(0, false)).toBe("No recordings yet. Drop files or scan a folder.");
+  });
+
+  it("says the filter matches nothing", () => {
+    expect(emptyText(2, false)).toBe("No rows match this filter.");
+  });
+});
+
 describe("QueuePanel", () => {
   const rows = [
     row({ id: "1", fileName: "a.wav" }),
@@ -113,66 +167,58 @@ describe("QueuePanel", () => {
   ];
 
   it("renders a row per file", () => {
-    render(
-      <QueuePanel rows={rows} filter="all" selectedId={null} onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows });
     expect(screen.getByText("a.wav")).toBeInTheDocument();
     expect(screen.getByText("b.wav")).toBeInTheDocument();
   });
 
   it("shows the count on every chip", () => {
-    render(
-      <QueuePanel rows={rows} filter="all" selectedId={null} onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows });
     expect(screen.getByRole("button", { name: /All/ })).toHaveTextContent("2");
     expect(screen.getByRole("button", { name: /Unknown/ })).toHaveTextContent("1");
   });
 
   it("marks the active chip", () => {
-    render(
-      <QueuePanel rows={rows} filter="unknown" selectedId={null} onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows, filter: "unknown" });
     expect(screen.getByRole("button", { name: /Unknown/ })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: /All/ })).toHaveAttribute("aria-pressed", "false");
   });
 
   it("calls onFilterChange when a chip is clicked", () => {
     const onFilterChange = vi.fn();
-    render(
-      <QueuePanel rows={rows} filter="all" selectedId={null} onFilterChange={onFilterChange} onSelect={vi.fn()} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows, onFilterChange });
     fireEvent.click(screen.getByRole("button", { name: /Unknown/ }));
     expect(onFilterChange).toHaveBeenCalledWith("unknown");
   });
 
   it("calls onSelect when a row is clicked", () => {
     const onSelect = vi.fn();
-    render(
-      <QueuePanel rows={rows} filter="all" selectedId={null} onFilterChange={vi.fn()} onSelect={onSelect} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows, onSelect });
     fireEvent.click(screen.getByText("b.wav"));
     expect(onSelect).toHaveBeenCalledWith("2");
   });
 
   it("marks the selected row", () => {
-    render(
-      <QueuePanel rows={rows} filter="all" selectedId="2" onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows, selectedId: "2" });
     expect(screen.getByText("b.wav").closest("button")).toHaveAttribute("aria-current", "true");
   });
 
   it("shows a placeholder when the filter matches nothing", () => {
-    render(
-      <QueuePanel rows={rows} filter="failed" selectedId={null} onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows, filter: "failed" });
     expect(screen.getByText("No rows match this filter.")).toBeInTheDocument();
+  });
+
+  it("shows a duration only on the rows that have one", () => {
+    renderQueue({
+      rows: [row({ id: "1", durationSeconds: 2.25 }), row({ id: "2", fileName: "b.wav" })],
+    });
+    expect(screen.getByText("2.3s")).toBeInTheDocument();
+    expect(screen.getByText("—")).toBeInTheDocument();
   });
 
   it("calls onDropFiles with the dropped names", () => {
     const onDropFiles = vi.fn();
-    render(
-      <QueuePanel rows={rows} filter="all" selectedId={null} onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={onDropFiles} />,
-    );
+    renderQueue({ rows, onDropFiles });
     const zone = screen.getByTestId("drop-zone");
     const file = new File(["x"], "dropped.wav", { type: "audio/wav" });
     fireEvent.drop(zone, { dataTransfer: { files: [file] } });
@@ -181,17 +227,13 @@ describe("QueuePanel", () => {
 
   it("does not call onDropFiles for an empty drop", () => {
     const onDropFiles = vi.fn();
-    render(
-      <QueuePanel rows={rows} filter="all" selectedId={null} onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={onDropFiles} />,
-    );
+    renderQueue({ rows, onDropFiles });
     fireEvent.drop(screen.getByTestId("drop-zone"), { dataTransfer: { files: [] } });
     expect(onDropFiles).not.toHaveBeenCalled();
   });
 
   it("marks the drop zone while dragging over it", () => {
-    render(
-      <QueuePanel rows={rows} filter="all" selectedId={null} onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows });
     const zone = screen.getByTestId("drop-zone");
     fireEvent.dragOver(zone);
     expect(zone.className).toContain("queue__drop--active");
@@ -203,10 +245,49 @@ describe("QueuePanel", () => {
     const many = Array.from({ length: 200 }, (_, index) =>
       row({ id: String(index), fileName: `file-${index}.wav` }),
     );
-    render(
-      <QueuePanel rows={many} filter="all" selectedId={null} onFilterChange={vi.fn()} onSelect={vi.fn()} onDropFiles={vi.fn()} />,
-    );
+    renderQueue({ rows: many });
     expect(screen.queryByText("file-199.wav")).not.toBeInTheDocument();
     expect(screen.getByText("file-0.wav")).toBeInTheDocument();
+  });
+
+  it("calls onScan when the scan button is pressed", () => {
+    const onScan = vi.fn();
+    renderQueue({ onScan });
+    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    expect(onScan).toHaveBeenCalledOnce();
+  });
+
+  it("shows the busy state and blocks a second scan while one runs", () => {
+    renderQueue({ scan: { ...IDLE_SCAN, isScanning: true } });
+    expect(screen.getByRole("button", { name: "Scanning..." })).toBeDisabled();
+  });
+
+  it("calls onRecursiveChange with the toggle's new value", () => {
+    const onRecursiveChange = vi.fn();
+    renderQueue({ onRecursiveChange });
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include subfolders" }));
+    expect(onRecursiveChange).toHaveBeenCalledWith(false);
+  });
+
+  it("shows the scan error in the queue area", () => {
+    renderQueue({ scan: { ...IDLE_SCAN, error: "status: engine returned 500 for POST /scan" } });
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "status: engine returned 500 for POST /scan",
+    );
+  });
+
+  it("shows the skipped and unreadable counts", () => {
+    renderQueue({ scan: { ...IDLE_SCAN, skipped: 3, unreadable: 1 } });
+    expect(screen.getByText("3 skipped · 1 unreadable")).toBeInTheDocument();
+  });
+
+  it("hides the counts when nothing was skipped or unreadable", () => {
+    renderQueue({ rows });
+    expect(screen.queryByText(/skipped/)).not.toBeInTheDocument();
+  });
+
+  it("says an empty folder holds no audio", () => {
+    renderQueue({ scan: { ...IDLE_SCAN, isEmpty: true } });
+    expect(screen.getByText("That folder has no audio files.")).toBeInTheDocument();
   });
 });
