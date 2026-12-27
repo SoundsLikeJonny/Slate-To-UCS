@@ -10,6 +10,7 @@ import type {
   Prediction,
   ProbeReply,
   ScanReply,
+  SlateFields,
   TaxonomyEntry,
   Transcript,
 } from "./schema.ts";
@@ -25,6 +26,8 @@ export interface ReviewRow {
   readonly fileName: string;
   /** The transcript, once transcription has run. */
   readonly transcript: string | null;
+  /** The slate fields `/parse` extracted, once parsing has run. */
+  readonly slate: SlateFields | null;
   /** The classifier's answer, once prediction has run. */
   readonly prediction: Prediction | null;
   /** The CatID the user picked, or `null` while the guess stands. */
@@ -47,6 +50,7 @@ export function rowsFromScan(reply: ScanReply): ReviewRow[] {
     id: file.path,
     fileName: file.name,
     transcript: null,
+    slate: null,
     prediction: null,
     override: null,
     status: "pending",
@@ -226,11 +230,37 @@ export function chunk<T>(items: readonly T[], size: number): T[][] {
 /** The batch size the plan fixes for predict calls. */
 export const PREDICT_BATCH_SIZE = 32;
 
+/** A row paired with the text the engine is sent for it. */
+interface RowText {
+  readonly row: ReviewRow;
+  readonly text: string;
+}
+
+/** The rows that carry a transcript, in queue order. */
+function transcribed(rows: readonly ReviewRow[]): RowText[] {
+  const pairs: RowText[] = [];
+  for (const row of rows) {
+    if (row.transcript !== null) pairs.push({ row, text: row.transcript });
+  }
+  return pairs;
+}
+
+/**
+ * The rows awaiting prediction, in queue order.
+ *
+ * A row awaits prediction while it is `predicting`, which is the state `applyTranscript`
+ * leaves it in, and carries no answer yet. A row that already has one is skipped, so a second
+ * run cannot overwrite an answer the user may already have reviewed.
+ */
+function pendingPredictions(rows: readonly ReviewRow[]): RowText[] {
+  return transcribed(rows).filter(
+    (pair) => pair.row.status === "predicting" && pair.row.prediction === null,
+  );
+}
+
 /** Texts to predict, in queue order, skipping rows that already have an answer. */
 export function pendingTexts(rows: readonly ReviewRow[]): string[] {
-  return rows
-    .filter((row) => row.status === "ready" && row.prediction === null && row.transcript !== null)
-    .map((row) => row.transcript as string);
+  return pendingPredictions(rows).map((pair) => pair.text);
 }
 
 /** Counts for the status bar. */
@@ -285,12 +315,49 @@ export function failRow(row: ReviewRow, error: string): ReviewRow {
   return { ...row, status: "failed", error };
 }
 
+/** Apply a prediction to the row it came from, leaving the row ready for review. */
+export function applyPrediction(row: ReviewRow, prediction: Prediction): ReviewRow {
+  return { ...row, prediction, status: "ready", error: null };
+}
+
+/** Attach the slate fields `/parse` extracted to the row they came from. */
+export function applySlate(row: ReviewRow, slate: SlateFields): ReviewRow {
+  return { ...row, slate };
+}
+
 /** Progress for the status bar: a row counts as done once it is past `pending`. */
 export function transcriptionProgress(rows: readonly ReviewRow[]): {
   done: number;
   total: number;
 } {
   return { done: rows.filter((row) => row.status !== "pending").length, total: rows.length };
+}
+
+/** The message a failed engine call carries, for the row's error text. */
+function failureText(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** The failure text for a reply that covered fewer texts than it was sent. */
+function shortReply(received: number, sent: number, noun: string): string {
+  return `engine returned ${received} ${noun} for ${sent} texts`;
+}
+
+/**
+ * A callback that mirrors one row into the run's working copy and out to the caller.
+ *
+ * A row whose id the copy no longer holds is still reported: the caller may have dropped it
+ * mid-run, and the run must not resurrect it.
+ */
+function rowEmitter(
+  rows: ReviewRow[],
+  onRow: (row: ReviewRow) => void,
+): (row: ReviewRow) => void {
+  return (row) => {
+    const index = rows.findIndex((candidate) => candidate.id === row.id);
+    if (index >= 0) rows[index] = row;
+    onRow(row);
+  };
 }
 
 /**
@@ -329,11 +396,7 @@ export async function transcribeQueue(
   },
 ): Promise<{ rows: ReviewRow[]; cancelled: boolean }> {
   const current = [...rows];
-  const emit = (row: ReviewRow): void => {
-    const index = current.findIndex((candidate) => candidate.id === row.id);
-    if (index >= 0) current[index] = row;
-    deps.onRow(row);
-  };
+  const emit = rowEmitter(current, deps.onRow);
   for (const [index, row] of rows.entries()) {
     if (row.status !== "pending") continue;
     if (deps.isCancelled()) return { rows: current, cancelled: true };
@@ -343,7 +406,7 @@ export async function transcribeQueue(
       emit(applyTranscript(transcribing, await deps.transcribe(row.id)));
     } catch (error) {
       if ((error as { kind?: unknown } | null)?.kind !== "cancelled") {
-        emit(failRow(transcribing, error instanceof Error ? error.message : String(error)));
+        emit(failRow(transcribing, failureText(error)));
         continue;
       }
       emit({ ...row, status: "pending", error: null });
@@ -358,4 +421,79 @@ export async function transcribeQueue(
     }
   }
   return { rows: current, cancelled: false };
+}
+
+/**
+ * Predict every row awaiting an answer, in batches of {@link PREDICT_BATCH_SIZE}.
+ *
+ * `deps` supplies the engine call and the row callback, so a test drives the run with stubs
+ * and no timers. A batch is applied back to the rows it was built from by position, so a
+ * reply cannot put one file's CatID beside another file's name. A batch that rejects fails the
+ * rows it covered and the run continues with the next batch. A reply shorter than the batch it
+ * answered fails the rows it did not cover, rather than shifting the predictions that did
+ * arrive onto the wrong rows. The promise always resolves.
+ */
+export async function predictQueue(
+  rows: readonly ReviewRow[],
+  deps: {
+    predict: (texts: readonly string[]) => Promise<Prediction[]>;
+    onRow: (row: ReviewRow) => void;
+  },
+): Promise<{ rows: ReviewRow[] }> {
+  const current = [...rows];
+  const emit = rowEmitter(current, deps.onRow);
+  for (const batch of chunk(pendingPredictions(rows), PREDICT_BATCH_SIZE)) {
+    let predictions: Prediction[];
+    try {
+      predictions = await deps.predict(batch.map((pair) => pair.text));
+    } catch (error) {
+      for (const pair of batch) emit(failRow(pair.row, failureText(error)));
+      continue;
+    }
+    for (const [offset, pair] of batch.entries()) {
+      const prediction = predictions[offset];
+      if (prediction === undefined) {
+        emit(failRow(pair.row, shortReply(predictions.length, batch.length, "predictions")));
+        continue;
+      }
+      emit(applyPrediction(pair.row, prediction));
+    }
+  }
+  return { rows: current };
+}
+
+/**
+ * Parse the slate fields of every row that has a transcript, in one call.
+ *
+ * `/parse` takes the whole list at once, so the fields come back in the order the texts were
+ * sent and are applied by position. A reply shorter than the list fails the rows it did not
+ * cover, for the same reason {@link predictQueue} does. The promise always resolves.
+ */
+export async function parseQueue(
+  rows: readonly ReviewRow[],
+  deps: {
+    parse: (texts: readonly string[]) => Promise<SlateFields[]>;
+    onRow: (row: ReviewRow) => void;
+  },
+): Promise<{ rows: ReviewRow[] }> {
+  const current = [...rows];
+  const emit = rowEmitter(current, deps.onRow);
+  const targets = transcribed(rows);
+  if (targets.length === 0) return { rows: current };
+  let slates: SlateFields[];
+  try {
+    slates = await deps.parse(targets.map((pair) => pair.text));
+  } catch (error) {
+    for (const pair of targets) emit(failRow(pair.row, failureText(error)));
+    return { rows: current };
+  }
+  for (const [offset, pair] of targets.entries()) {
+    const slate = slates[offset];
+    if (slate === undefined) {
+      emit(failRow(pair.row, shortReply(slates.length, targets.length, "slates")));
+      continue;
+    }
+    emit(applySlate(pair.row, slate));
+  }
+  return { rows: current };
 }

@@ -180,6 +180,7 @@ export function droppedRow(name: string): ReviewRow {
     id: name,
     fileName: name,
     transcript: null,
+    slate: null,
     prediction: null,
     override: null,
     status: "pending",

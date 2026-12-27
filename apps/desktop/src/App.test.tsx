@@ -215,6 +215,7 @@ function inspectorRow(catId: string): ReviewRow {
     id: "/tmp/a.wav",
     fileName: "a.wav",
     transcript: "door creak",
+    slate: null,
     prediction: predictionFor(catId),
     override: null,
     status: "ready",

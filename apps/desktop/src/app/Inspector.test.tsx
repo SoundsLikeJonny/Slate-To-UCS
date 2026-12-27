@@ -28,6 +28,7 @@ function row(overrides: Partial<ReviewRow> = {}): ReviewRow {
     id: "/tmp/a.wav",
     fileName: "a.wav",
     transcript: "door creak",
+    slate: null,
     prediction: prediction(),
     override: null,
     status: "ready",
