@@ -147,6 +147,11 @@ export const ProbeReplySchema = z.object({
   source: ProbeSourceSchema,
 });
 
+/** The `pick_folder` and `pick_file` reply: the chosen path, or `null` when cancelled. */
+export const PickReplySchema = z.object({
+  path: z.string().nullable(),
+});
+
 /** Model identity, shown in the About panel. */
 export const ModelInfoSchema = z.object({
   name: z.string(),
@@ -200,6 +205,8 @@ export type ScanReply = z.infer<typeof ScanReplySchema>;
 export type ProbeSource = z.infer<typeof ProbeSourceSchema>;
 /** A parsed header probe. */
 export type ProbeReply = z.infer<typeof ProbeReplySchema>;
+/** A parsed picker reply. */
+export type PickReply = z.infer<typeof PickReplySchema>;
 
 /**
  * Whether the server's contract version is one this client implements.

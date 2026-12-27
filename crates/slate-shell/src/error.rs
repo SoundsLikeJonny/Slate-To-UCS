@@ -18,6 +18,10 @@ pub enum ShellError {
         /// The container the header named.
         format: &'static str,
     },
+
+    /// The engine refused the request or could not answer it.
+    #[error(transparent)]
+    Engine(#[from] slate_engine::EngineError),
 }
 
 impl ShellError {
@@ -27,6 +31,7 @@ impl ShellError {
         match self {
             Self::Audio(_) => "audio",
             Self::ProbeUnsupported { .. } => "probe_unsupported",
+            Self::Engine(error) => error.kind(),
         }
     }
 }
@@ -61,6 +66,23 @@ mod tests {
         assert_eq!(
             error.to_string(),
             "a FLAC header does not carry the sample rate and channel count"
+        );
+    }
+
+    #[test]
+    fn an_engine_error_keeps_the_engines_kind() {
+        let error = ShellError::Engine(slate_engine::EngineError::Unauthorised);
+
+        assert_eq!(error.kind(), "unauthorised");
+    }
+
+    #[test]
+    fn an_engine_error_message_is_the_engines_own() {
+        let error = ShellError::Engine(slate_engine::EngineError::WarmTimeout(60));
+
+        assert_eq!(
+            error.to_string(),
+            "ttucs serve did not become warm within 60 seconds"
         );
     }
 }

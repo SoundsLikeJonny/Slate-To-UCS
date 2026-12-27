@@ -79,7 +79,7 @@ describe("ipcFetch", () => {
   it("answers 404 for a route the shell does not expose", async () => {
     bridge(async () => ({}));
 
-    const response = await ipcFetch("http://ipc.invalid/taxonomy/search", { method: "GET" });
+    const response = await ipcFetch("http://ipc.invalid/shutdown", { method: "POST" });
 
     expect(response.status).toBe(404);
   });
@@ -336,6 +336,127 @@ describe("ipcFetch", () => {
 
     expect(response.status).toBe(400);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("routes POST /parse with the texts", async () => {
+    const invoke = vi.fn(async () => ({ schema_version: 1, slates: [] }));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/parse", {
+      method: "POST",
+      body: JSON.stringify({ texts: ["a door"] }),
+    });
+
+    expect(invoke).toHaveBeenCalledWith("parse", { texts: ["a door"] });
+    await expect(response.json()).resolves.toEqual({ schema_version: 1, slates: [] });
+  });
+
+  it("answers 400 when the parse body is not JSON", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/parse", {
+      method: "POST",
+      body: "not json",
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("routes GET /taxonomy/search with the query and the limit", async () => {
+    const invoke = vi.fn(async () => ({ schema_version: 1, entries: [] }));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/search?q=window&limit=5", {
+      method: "GET",
+    });
+
+    expect(invoke).toHaveBeenCalledWith("taxonomy_search", { query: "window", limit: 5 });
+    await expect(response.json()).resolves.toEqual({ schema_version: 1, entries: [] });
+  });
+
+  it("defaults the taxonomy limit to 20", async () => {
+    const invoke = vi.fn(async () => ({ schema_version: 1, entries: [] }));
+    bridge(invoke);
+
+    await ipcFetch("http://ipc.invalid/taxonomy/search?q=window", { method: "GET" });
+
+    expect(invoke).toHaveBeenCalledWith("taxonomy_search", { query: "window", limit: 20 });
+  });
+
+  it("answers 400 when the taxonomy search has no q", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/search", { method: "GET" });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the taxonomy limit is not an integer", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/search?q=window&limit=2.5", {
+      method: "GET",
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("routes GET /taxonomy/{cat_id} with the decoded id", async () => {
+    const invoke = vi.fn(async () => ({ schema_version: 1, entry: {} }));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/WNDWSlam", { method: "GET" });
+
+    expect(invoke).toHaveBeenCalledWith("taxonomy_entry", { catId: "WNDWSlam" });
+    await expect(response.json()).resolves.toEqual({ schema_version: 1, entry: {} });
+  });
+
+  it("answers 400 when the taxonomy route has no cat_id", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/", { method: "GET" });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("keeps the status kind on a rejected taxonomy entry", async () => {
+    bridge(async () => {
+      throw { kind: "status", message: "ttucs serve returned 404 for /taxonomy/NOSUCHID: {}" };
+    });
+
+    const error = await ipcFetch("http://ipc.invalid/taxonomy/NOSUCHID", { method: "GET" }).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect((error as EngineError).kind).toBe("status");
+  });
+
+  it("routes POST /pick/folder and reports a cancelled picker as null", async () => {
+    const invoke = vi.fn(async () => null);
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/pick/folder", { method: "POST" });
+
+    expect(invoke).toHaveBeenCalledWith("pick_folder");
+    await expect(response.json()).resolves.toEqual({ path: null });
+  });
+
+  it("routes POST /pick/file with the chosen path", async () => {
+    const invoke = vi.fn(async () => "/slates/take.wav");
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/pick/file", { method: "POST" });
+
+    expect(invoke).toHaveBeenCalledWith("pick_file");
+    await expect(response.json()).resolves.toEqual({ path: "/slates/take.wav" });
   });
 
   it("fails when the bridge is missing", async () => {

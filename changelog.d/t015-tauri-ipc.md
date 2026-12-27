@@ -27,6 +27,15 @@ its shell kind, so `probe_unsupported` and `audio` reach the UI instead of a fal
 failure. The window's capability grants `dialog:allow-open` so the folder and file pickers can be
 added, and grants no filesystem or shell permission.
 
+The shell now exposes the read-only engine commands. `pick_folder` and `pick_file` open the system
+dialog and return the chosen path, or `null` when the recordist cancels, which is not an error.
+`parse`, `taxonomy_search` and `taxonomy_entry` call `slate_engine::Client` through
+`slate_shell::parse_slates`, `taxonomy_search` and `taxonomy_entry`, so the endpoint and the token
+stay in Rust and never cross the IPC boundary. `ipcFetch` routes `POST /parse`, `GET
+/taxonomy/search`, `GET /taxonomy/{cat_id}`, `POST /pick/folder` and `POST /pick/file`, and
+`PickReplySchema` validates a picker reply. `ShellError` gains an `Engine` variant whose `kind()` is
+the engine's own, so `unauthorised`, `status` and `request_too_large` reach the UI unchanged.
+
 The shell's lockfile change is not confined to new packages. `tauri-plugin-dialog = "2"` resolves to
 2.9.0 and moves `tauri` from 2.12.5 to 2.13.1, which re-resolves `tauri-utils` 2.11.1, `tao` 0.38.0,
 `wry` 0.58.2, `gtk` 0.19.0 and `rfd` 0.18.0, drops 20 crates the older tree carried and collapses

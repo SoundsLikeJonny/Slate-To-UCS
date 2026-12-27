@@ -33,6 +33,10 @@ packaging phase.
 - `cargo deny check` does not see the Tauri dependency tree. The packaging phase adds a separate
   `cargo deny --manifest-path apps/desktop/src-tauri/Cargo.toml` run when the crate starts being
   built in CI.
+- `cargo fmt --manifest-path apps/desktop/src-tauri/Cargo.toml --check` and
+  `cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml` are gaps: `cargo fmt --all
+  --check` at `.github/workflows/ci.yml:36` and `justfile:32-33` covers workspace members only, so
+  the Tauri crate's formatting and lints are unchecked. The fix is a follow-up task.
 
 ## Revisit when
 

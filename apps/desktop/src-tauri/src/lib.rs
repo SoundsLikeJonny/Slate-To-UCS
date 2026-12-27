@@ -1,9 +1,9 @@
 //! The Slate window: one instance, one sidecar, one IPC surface.
 //!
 //! Everything that can be tested without a display lives in `slate-shell` and
-//! `slate-engine`. This crate wires those to a window and exposes four commands to the
+//! `slate-engine`. This crate wires those to a window and exposes nine commands to the
 //! front end. The engine token never crosses the IPC boundary: the front end asks for
-//! health and predictions, and Rust holds the client.
+//! health, predictions, parsed slates and taxonomy entries, and Rust holds the client.
 
 #![deny(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
@@ -11,9 +11,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use slate_engine::{Engine, EngineError, Health, Prediction};
+use slate_engine::{Engine, EngineError, Health, Prediction, SlateFields, TaxonomyEntry};
 use slate_shell::{InstanceGuard, ProbeReply, ScanReply, ShellError, Sidecar};
 use tauri::{Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 /// The engine handle the window shares between commands.
 ///
@@ -56,21 +57,51 @@ struct PredictReply {
     predictions: Vec<Prediction>,
 }
 
-/// `GET /health` through the shell's client.
-#[tauri::command]
-fn health(shell: State<'_, Arc<Shell>>) -> Result<Health, CommandError> {
-    let guard = shell
-        .engine
-        .lock()
-        .map_err(|_| CommandError {
-            kind: "internal",
-            message: "the engine lock is poisoned".to_string(),
-        })?;
+/// The `/parse` envelope the front end validates.
+#[derive(Debug, serde::Serialize)]
+struct ParseReply {
+    schema_version: u32,
+    slates: Vec<SlateFields>,
+}
+
+/// The `/taxonomy/search` envelope the front end validates.
+#[derive(Debug, serde::Serialize)]
+struct TaxonomySearchReply {
+    schema_version: u32,
+    entries: Vec<TaxonomyEntry>,
+}
+
+/// The `/taxonomy/{cat_id}` envelope the front end validates.
+#[derive(Debug, serde::Serialize)]
+struct TaxonomyEntryReply {
+    schema_version: u32,
+    entry: TaxonomyEntry,
+}
+
+/// Run `f` against the engine, or report why it is not available.
+///
+/// The lock is held for the length of `f`, so two commands cannot interleave their requests
+/// on one client. A poisoned lock is reported rather than unwrapped, because a panic in one
+/// command must not take the window down.
+fn with_engine<T>(
+    shell: &State<'_, Arc<Shell>>,
+    f: impl FnOnce(&Engine) -> Result<T, CommandError>,
+) -> Result<T, CommandError> {
+    let guard = shell.engine.lock().map_err(|_| CommandError {
+        kind: "internal",
+        message: "the engine lock is poisoned".to_string(),
+    })?;
     let engine = guard.as_ref().ok_or(CommandError {
         kind: "not_ready",
         message: "the engine is still starting".to_string(),
     })?;
-    engine.health().map_err(Into::into)
+    f(engine)
+}
+
+/// `GET /health` through the shell's client.
+#[tauri::command]
+fn health(shell: State<'_, Arc<Shell>>) -> Result<Health, CommandError> {
+    with_engine(&shell, |engine| engine.health().map_err(Into::into))
 }
 
 /// `POST /predict` through the shell's client.
@@ -80,24 +111,84 @@ fn predict(
     texts: Vec<String>,
     top_k: Option<u32>,
 ) -> Result<PredictReply, CommandError> {
-    let guard = shell
-        .engine
-        .lock()
-        .map_err(|_| CommandError {
-            kind: "internal",
-            message: "the engine lock is poisoned".to_string(),
-        })?;
-    let engine = guard.as_ref().ok_or(CommandError {
-        kind: "not_ready",
-        message: "the engine is still starting".to_string(),
-    })?;
-    engine
-        .predict(&texts, top_k)
-        .map(|predictions| PredictReply {
-            schema_version: slate_engine::SCHEMA_VERSION,
-            predictions,
-        })
-        .map_err(Into::into)
+    with_engine(&shell, |engine| {
+        engine
+            .predict(&texts, top_k)
+            .map(|predictions| PredictReply {
+                schema_version: slate_engine::SCHEMA_VERSION,
+                predictions,
+            })
+            .map_err(Into::into)
+    })
+}
+
+/// `POST /parse` through the shell's client.
+#[tauri::command]
+fn parse(shell: State<'_, Arc<Shell>>, texts: Vec<String>) -> Result<ParseReply, CommandError> {
+    with_engine(&shell, |engine| {
+        slate_shell::parse_slates(engine.client(), &texts)
+            .map(|slates| ParseReply {
+                schema_version: slate_engine::SCHEMA_VERSION,
+                slates,
+            })
+            .map_err(Into::into)
+    })
+}
+
+/// `GET /taxonomy/search` through the shell's client.
+#[tauri::command]
+fn taxonomy_search(
+    shell: State<'_, Arc<Shell>>,
+    query: String,
+    limit: usize,
+) -> Result<TaxonomySearchReply, CommandError> {
+    with_engine(&shell, |engine| {
+        slate_shell::taxonomy_search(engine.client(), &query, limit)
+            .map(|entries| TaxonomySearchReply {
+                schema_version: slate_engine::SCHEMA_VERSION,
+                entries,
+            })
+            .map_err(Into::into)
+    })
+}
+
+/// `GET /taxonomy/{cat_id}` through the shell's client.
+#[tauri::command]
+fn taxonomy_entry(
+    shell: State<'_, Arc<Shell>>,
+    cat_id: String,
+) -> Result<TaxonomyEntryReply, CommandError> {
+    with_engine(&shell, |engine| {
+        slate_shell::taxonomy_entry(engine.client(), &cat_id)
+            .map(|entry| TaxonomyEntryReply {
+                schema_version: slate_engine::SCHEMA_VERSION,
+                entry,
+            })
+            .map_err(Into::into)
+    })
+}
+
+/// Pick a folder with the system dialog.
+///
+/// Returns `None` when the recordist cancels, which is not an error. The command is `async`
+/// because a blocking dialog must not run on the window's main thread.
+#[tauri::command]
+async fn pick_folder(app: tauri::AppHandle) -> Result<Option<String>, CommandError> {
+    let selected = app.dialog().file().blocking_pick_folder();
+    Ok(slate_shell::picked_path(
+        selected.and_then(|file| file.into_path().ok()),
+    ))
+}
+
+/// Pick a single file with the system dialog.
+///
+/// Returns `None` when the recordist cancels, which is not an error.
+#[tauri::command]
+async fn pick_file(app: tauri::AppHandle) -> Result<Option<String>, CommandError> {
+    let selected = app.dialog().file().blocking_pick_file();
+    Ok(slate_shell::picked_path(
+        selected.and_then(|file| file.into_path().ok()),
+    ))
 }
 
 /// Walk a folder for audio files.
@@ -190,6 +281,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             health,
             predict,
+            parse,
+            taxonomy_search,
+            taxonomy_entry,
+            pick_folder,
+            pick_file,
             scan_folder,
             probe_file
         ])

@@ -137,6 +137,9 @@ const READY_TIMEOUT_MS = 30_000;
 /** How often the health probe asks again while the sidecar starts. */
 const READY_POLL_MS = 250;
 
+/** The limit a taxonomy search uses when the caller names none, matching the contract. */
+const DEFAULT_TAXONOMY_LIMIT = 20;
+
 /** Wait one poll interval. */
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -166,8 +169,8 @@ async function health(bridge: TauriInternals): Promise<Response> {
 /**
  * Route one engine call over IPC.
  *
- * Only the four routes the shell exposes are answered; anything else is a 404 so a future
- * caller fails loudly instead of silently reaching the wrong place.
+ * Only the routes the shell exposes are answered; anything else is a 404 so a future caller
+ * fails loudly instead of silently reaching the wrong place.
  */
 export const ipcFetch: FetchLike = async (input, init) => {
   const bridge = internals();
@@ -225,6 +228,63 @@ export const ipcFetch: FetchLike = async (input, init) => {
     try {
       const reply = await bridge.invoke("probe_file", { path });
       return json(reply);
+    } catch (error) {
+      throw failure(error);
+    }
+  }
+  if (method === "POST" && url.pathname === "/parse") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the parse body is not JSON" }, 400);
+    }
+    try {
+      const reply = await bridge.invoke("parse", {
+        texts: (body["texts"] as string[] | undefined) ?? [],
+      });
+      return json(reply);
+    } catch (error) {
+      throw failure(error);
+    }
+  }
+  if (method === "GET" && url.pathname === "/taxonomy/search") {
+    const query = url.searchParams.get("q") ?? "";
+    if (query === "") {
+      return json({ message: "the taxonomy search has no q" }, 400);
+    }
+    const raw = url.searchParams.get("limit");
+    const limit = raw === null ? DEFAULT_TAXONOMY_LIMIT : Number(raw);
+    if (!Number.isInteger(limit) || limit < 0) {
+      return json({ message: "the taxonomy limit is not a non-negative integer" }, 400);
+    }
+    try {
+      const reply = await bridge.invoke("taxonomy_search", { query, limit });
+      return json(reply);
+    } catch (error) {
+      throw failure(error);
+    }
+  }
+  if (method === "GET" && url.pathname.startsWith("/taxonomy/")) {
+    const catId = decodeURIComponent(url.pathname.slice("/taxonomy/".length));
+    if (catId === "") {
+      return json({ message: "the taxonomy route has no cat_id" }, 400);
+    }
+    try {
+      const reply = await bridge.invoke("taxonomy_entry", { catId });
+      return json(reply);
+    } catch (error) {
+      throw failure(error);
+    }
+  }
+  if (method === "POST" && url.pathname === "/pick/folder") {
+    try {
+      return json({ path: await bridge.invoke("pick_folder") });
+    } catch (error) {
+      throw failure(error);
+    }
+  }
+  if (method === "POST" && url.pathname === "/pick/file") {
+    try {
+      return json({ path: await bridge.invoke("pick_file") });
     } catch (error) {
       throw failure(error);
     }
