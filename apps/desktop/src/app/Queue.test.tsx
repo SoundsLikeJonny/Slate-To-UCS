@@ -1,4 +1,6 @@
+// `fireEvent` stays for drop, dragOver and dragLeave only: user-event 14 has no drag-drop API.
 import { fireEvent, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -194,17 +196,19 @@ describe("QueuePanel", () => {
     expect(screen.getByRole("button", { name: /All/ })).toHaveAttribute("aria-pressed", "false");
   });
 
-  it("calls onFilterChange when a chip is clicked", () => {
+  it("calls onFilterChange when a chip is clicked", async () => {
+    const user = userEvent.setup();
     const onFilterChange = vi.fn();
     renderQueue({ rows, onFilterChange });
-    fireEvent.click(screen.getByRole("button", { name: /Unknown/ }));
+    await user.click(screen.getByRole("button", { name: /Unknown/ }));
     expect(onFilterChange).toHaveBeenCalledWith("unknown");
   });
 
-  it("calls onSelect when a row is clicked", () => {
+  it("calls onSelect when a row is clicked", async () => {
+    const user = userEvent.setup();
     const onSelect = vi.fn();
     renderQueue({ rows, onSelect });
-    fireEvent.click(screen.getByText("b.wav"));
+    await user.click(screen.getByText("b.wav"));
     expect(onSelect).toHaveBeenCalledWith("2");
   });
 
@@ -260,10 +264,11 @@ describe("QueuePanel", () => {
     expect(screen.getByText("file-0.wav")).toBeInTheDocument();
   });
 
-  it("calls onScan when the scan button is pressed", () => {
+  it("calls onScan when the scan button is pressed", async () => {
+    const user = userEvent.setup();
     const onScan = vi.fn();
     renderQueue({ onScan });
-    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
     expect(onScan).toHaveBeenCalledOnce();
   });
 
@@ -272,10 +277,11 @@ describe("QueuePanel", () => {
     expect(screen.getByRole("button", { name: "Scanning..." })).toBeDisabled();
   });
 
-  it("calls onRecursiveChange with the toggle's new value", () => {
+  it("calls onRecursiveChange with the toggle's new value", async () => {
+    const user = userEvent.setup();
     const onRecursiveChange = vi.fn();
     renderQueue({ onRecursiveChange });
-    fireEvent.click(screen.getByRole("checkbox", { name: "Include subfolders" }));
+    await user.click(screen.getByRole("checkbox", { name: "Include subfolders" }));
     expect(onRecursiveChange).toHaveBeenCalledWith(false);
   });
 

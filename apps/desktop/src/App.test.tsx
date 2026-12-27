@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -137,12 +138,20 @@ function clientScanning(
   return { client: new EngineClient({ endpoint, fetch }), calls };
 }
 
-/** Drop one file onto the queue and select the row it adds. */
-function dropAndSelect(name: string): void {
+/**
+ * Drop one file onto the queue and select the row it adds.
+ *
+ * `fireEvent.drop` is the one call `user-event` cannot replace: version 14 has no drop API, so
+ * a drag-drop has to be dispatched directly. Every click goes through `user-event`.
+ */
+async function dropAndSelect(name: string): Promise<void> {
+  const user = userEvent.setup();
   fireEvent.drop(screen.getByTestId("drop-zone"), {
     dataTransfer: { files: [new File(["x"], name, { type: "audio/wav" })] },
   });
-  fireEvent.click(screen.getByRole("button", { name: new RegExp(name.replace(".", "\\.")) }));
+  await user.click(
+    screen.getByRole("button", { name: new RegExp(name.replace(".", "\\.")) }),
+  );
 }
 
 /** Install a stub IPC bridge on the global the Tauri window carries. */
@@ -545,9 +554,10 @@ describe("App", () => {
 describe("App folder scan", () => {
   it("populates the queue from a scan with paths and durations", async () => {
     const { client, calls } = clientScanning(scanReply);
+    const user = userEvent.setup();
     render(<App client={client} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
 
     const queue = within(screen.getByRole("region", { name: "Queue" }));
     expect(await queue.findByText("a.wav")).toBeInTheDocument();
@@ -566,9 +576,10 @@ describe("App folder scan", () => {
 
   it("adds nothing when the picker is cancelled", async () => {
     const { client, calls } = clientScanning(scanReply, { root: null });
+    const user = userEvent.setup();
     render(<App client={client} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
 
     await waitFor(() => {
       expect(screen.getByRole("button", { name: "Scan folder" })).toBeEnabled();
@@ -580,18 +591,20 @@ describe("App folder scan", () => {
 
   it("says so when the folder holds no audio", async () => {
     const { client } = clientScanning({ ...scanReply, files: [] });
+    const user = userEvent.setup();
     render(<App client={client} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
 
     expect(await screen.findByText("That folder has no audio files.")).toBeInTheDocument();
   });
 
   it("shows the engine error when the scan fails", async () => {
     const { client } = clientScanning({ message: "no" }, { scanStatus: 500 });
+    const user = userEvent.setup();
     render(<App client={client} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "status: engine returned 500 for POST /scan",
@@ -605,19 +618,21 @@ describe("App folder scan", () => {
       skipped: [{ path: "/audio/notes.txt", reason: "extension" }],
       unreadable: [{ path: "/audio/locked", message: "denied" }],
     });
+    const user = userEvent.setup();
     render(<App client={client} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
 
     expect(await screen.findByText("1 skipped · 1 unreadable")).toBeInTheDocument();
   });
 
   it("sends the recursive toggle to the scan", async () => {
     const { client, calls } = clientScanning(scanReply);
+    const user = userEvent.setup();
     render(<App client={client} />);
 
-    fireEvent.click(screen.getByRole("checkbox", { name: "Include subfolders" }));
-    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    await user.click(screen.getByRole("checkbox", { name: "Include subfolders" }));
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
 
     await waitFor(() => {
       expect(calls.some((call) => call.path === "/scan")).toBe(true);
@@ -630,14 +645,28 @@ describe("App folder scan", () => {
 
   it("leaves a row without a duration when its probe fails", async () => {
     const { client } = clientScanning(scanReply, { probeStatus: 500 });
+    const user = userEvent.setup();
     render(<App client={client} />);
 
-    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
 
     const queue = within(screen.getByRole("region", { name: "Queue" }));
     expect(await queue.findByText("a.wav")).toBeInTheDocument();
     expect(queue.queryByText("1.5s")).not.toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("does nothing when there is no engine to scan with", async () => {
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
+
+    expect(screen.getByRole("button", { name: "Scan folder" })).toBeEnabled();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("No recordings yet. Drop files or scan a folder."),
+    ).toBeInTheDocument();
   });
 });
 
