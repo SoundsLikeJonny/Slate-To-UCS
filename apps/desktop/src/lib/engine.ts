@@ -11,13 +11,18 @@ import type { ZodType } from "zod";
 import {
   HealthSchema,
   ParseResponseSchema,
+  PickReplySchema,
   PredictResponseSchema,
+  ProbeReplySchema,
+  ScanReplySchema,
   ShutdownResponseSchema,
   TaxonomyEntryResponseSchema,
   TaxonomySearchResponseSchema,
   isSupportedSchemaVersion,
   type Health,
   type Prediction,
+  type ProbeReply,
+  type ScanReply,
   type SlateFields,
   type TaxonomyEntry,
 } from "./schema.ts";
@@ -151,6 +156,29 @@ export class EngineClient {
       TaxonomyEntryResponseSchema,
     );
     return response.entry;
+  }
+
+  /**
+   * `POST /scan`: the audio files under a folder, with what the scan skipped.
+   *
+   * `recursive` defaults to `true`, matching the IPC route.
+   */
+  async scanFolder(root: string, options: { recursive?: boolean } = {}): Promise<ScanReply> {
+    return this.#request("POST", "/scan", ScanReplySchema, {
+      root,
+      recursive: options.recursive ?? true,
+    });
+  }
+
+  /** `POST /probe`: the stream parameters a file header reports. */
+  async probeFile(path: string): Promise<ProbeReply> {
+    return this.#request("POST", "/probe", ProbeReplySchema, { path });
+  }
+
+  /** `POST /pick/folder`: the chosen folder, or `null` when the dialog was cancelled. */
+  async pickFolder(): Promise<string | null> {
+    const response = await this.#request("POST", "/pick/folder", PickReplySchema, {});
+    return response.path;
   }
 
   /** `POST /shutdown`. */
