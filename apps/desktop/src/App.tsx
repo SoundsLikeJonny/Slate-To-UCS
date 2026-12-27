@@ -26,6 +26,8 @@ import { EngineClient, EngineError } from "./lib/engine.ts";
 import {
   applyOverride,
   clearOverride,
+  parseQueue,
+  predictQueue,
   rowsFromScan,
   transcribeQueue,
   transcriptionProgress,
@@ -201,6 +203,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scan, setScan] = useState<ScanState>(IDLE_SCAN);
   const [transcription, setTranscription] = useState<TranscriptionState>(IDLE_TRANSCRIPTION);
+  const [isPredicting, setIsPredicting] = useState(false);
   const cancelRef = useRef(false);
 
   useEffect(() => {
@@ -287,6 +290,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
    * The driver owns the order, the cancel flag and the failure text. This only keeps the table
    * and the progress line in step, and reads the final progress from the rows it emitted, so a
    * cancelled row cannot stay `transcribing` and a file dropped mid-run is not overwritten.
+   * The parse and predict phases run over whatever the driver left behind.
    */
   async function runTranscription(queue: readonly ReviewRow[]): Promise<void> {
     const engine = client;
@@ -305,6 +309,44 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
       },
     });
     setTranscription({ isRunning: false, ...transcriptionProgress(current) });
+    await parseQueue(current, {
+      parse: (texts) => engine.parse(texts),
+      onRow: (row) => {
+        current = mirrorRow(current, row);
+      },
+    });
+    await runPrediction(current);
+  }
+
+  /**
+   * Fold one emitted row into a run's working copy and into the table.
+   *
+   * A parse reply can land after a predict run has already answered the same row, so a row
+   * that arrives without an answer keeps the one the table already holds.
+   */
+  function mirrorRow(rows: readonly ReviewRow[], row: ReviewRow): readonly ReviewRow[] {
+    const held = rows.find((candidate) => candidate.id === row.id);
+    const merged =
+      held !== undefined && held.prediction !== null && row.prediction === null
+        ? { ...row, prediction: held.prediction, status: held.status }
+        : row;
+    replaceRow(merged);
+    return rows.map((candidate) => (candidate.id === row.id ? merged : candidate));
+  }
+
+  /** Run the predict driver over `queue`, mirroring each row into the table. */
+  async function runPrediction(queue: readonly ReviewRow[]): Promise<void> {
+    const engine = client;
+    if (engine === undefined) return;
+    let current = queue;
+    setIsPredicting(true);
+    await predictQueue(queue, {
+      predict: (texts) => engine.predict(texts),
+      onRow: (row) => {
+        current = mirrorRow(current, row);
+      },
+    });
+    setIsPredicting(false);
   }
 
   /** Re-run the failed rows only: they go back to `pending`, and the driver skips the rest. */
@@ -355,6 +397,8 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
                       cancelRef.current = true;
                     }}
                     onRetryFailed={handleRetryFailed}
+                    isPredicting={isPredicting}
+                    onPredict={() => void runPrediction(rows)}
                     onDropFiles={(names) => {
                       setRows((current) => [...current, ...names.map(droppedRow)]);
                     }}

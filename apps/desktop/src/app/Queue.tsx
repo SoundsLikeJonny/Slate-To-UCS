@@ -160,6 +160,19 @@ export interface TranscriptionState {
 /** The transcription controls before anything has run. */
 export const IDLE_TRANSCRIPTION: TranscriptionState = { isRunning: false, done: 0, total: 0 };
 
+/**
+ * Progress for the predict phase: a row counts as done once it is no longer `predicting`,
+ * and only rows with a transcript count, because a row that failed transcription never
+ * reaches the classifier.
+ */
+export function predictProgress(rows: readonly ReviewRow[]): { done: number; total: number } {
+  const candidates = rows.filter((row) => row.transcript !== null);
+  return {
+    done: candidates.filter((row) => row.status !== "predicting").length,
+    total: candidates.length,
+  };
+}
+
 /** Props for {@link QueuePanel}. */
 export interface QueuePanelProps {
   /** Every row, in queue order. */
@@ -188,6 +201,10 @@ export interface QueuePanelProps {
   readonly onCancelTranscribe: () => void;
   /** Called when the retry button is pressed. */
   readonly onRetryFailed: () => void;
+  /** Whether a predict run is in flight. */
+  readonly isPredicting: boolean;
+  /** Called when the predict button is pressed. */
+  readonly onPredict: () => void;
   /** The height of the scroll viewport in pixels. */
   readonly viewportHeight?: number;
 }
@@ -207,6 +224,8 @@ export function QueuePanel({
   onTranscribe,
   onCancelTranscribe,
   onRetryFailed,
+  isPredicting,
+  onPredict,
   viewportHeight = 480,
 }: QueuePanelProps): React.ReactElement {
   const [scrollTop, setScrollTop] = useState(0);
@@ -218,6 +237,11 @@ export function QueuePanel({
     () => rows.filter((row) => row.status === "pending").length,
     [rows],
   );
+  const predictingCount = useMemo(
+    () => rows.filter((row) => row.status === "predicting").length,
+    [rows],
+  );
+  const predict = useMemo(() => predictProgress(rows), [rows]);
   const visible = useMemo(() => filterRows(rows, filter), [rows, filter]);
   const range = visibleRange(visible.length, scrollTop, viewportHeight);
   const windowed = visible.slice(range.start, range.end);
@@ -245,8 +269,8 @@ export function QueuePanel({
       <div
         className="queue__transcribe"
         role="group"
-        aria-label="Transcription"
-        aria-busy={transcription.isRunning}
+        aria-label="Pipeline"
+        aria-busy={transcription.isRunning || isPredicting}
         style={{ display: "flex", gap: "var(--space-2)", alignItems: "center" }}
       >
         <button
@@ -269,6 +293,18 @@ export function QueuePanel({
         {transcription.total > 0 ? (
           <p className="queue__progress">
             {`${transcription.done} / ${transcription.total} transcribed`}
+          </p>
+        ) : null}
+        <button
+          type="button"
+          onClick={onPredict}
+          disabled={isPredicting || predictingCount === 0}
+        >
+          Predict
+        </button>
+        {predict.total > 0 ? (
+          <p className="queue__progress">
+            {`${predict.done} / ${predict.total} predicted`}
           </p>
         ) : null}
       </div>

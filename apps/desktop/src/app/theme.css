@@ -303,8 +303,19 @@ button {
   color: var(--warn);
 }
 
+.row__badge--confident {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+
+/*
+ * A confident row is the model's own answer, so it stays an outline; an override is the
+ * user's decision, so it is filled. Both use --ok, and the fill is what tells a reviewed
+ * row from a merely confident one at a glance.
+ */
 .row__badge--overridden {
   border-color: var(--ok);
+  background: var(--bg-raised);
   color: var(--ok);
 }
 
