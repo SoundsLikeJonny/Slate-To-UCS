@@ -79,7 +79,7 @@ describe("ipcFetch", () => {
   it("answers 404 for a route the shell does not expose", async () => {
     bridge(async () => ({}));
 
-    const response = await ipcFetch("http://ipc.invalid/shutdown", { method: "POST" });
+    const response = await ipcFetch("http://ipc.invalid/unknown", { method: "POST" });
 
     expect(response.status).toBe(404);
   });
@@ -632,8 +632,15 @@ describe("ipcFetch", () => {
   });
 });
 
-/** The five shell routes, with a body, the invoke arguments and a reply that matches. */
+/** The six shell routes, with a body, the invoke arguments and a reply that matches. */
 const SHELL_ROUTES = [
+  {
+    route: "/shutdown",
+    command: "shutdown",
+    body: {},
+    args: {},
+    reply: { schema_version: 1, ok: true },
+  },
   {
     route: "/transcribe",
     command: "transcribe",
@@ -715,6 +722,11 @@ const BAD_SHELL_BODIES: ReadonlyArray<readonly [string, string, string]> = [
 
 /** A valid body per route, with a reply that breaks its schema. */
 const BAD_SHELL_REPLIES = [
+  {
+    route: "/shutdown",
+    body: "{}",
+    reply: { schema_version: 1 },
+  },
   {
     route: "/transcribe",
     body: '{"path":"/slates/take.wav"}',

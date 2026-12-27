@@ -1,7 +1,7 @@
 //! The Slate window: one instance, one sidecar, one IPC surface.
 //!
 //! Everything that can be tested without a display lives in `slate-shell` and
-//! `slate-engine`. This crate wires those to a window and exposes fourteen commands to the
+//! `slate-engine`. This crate wires those to a window and exposes fifteen commands to the
 //! front end. The engine token never crosses the IPC boundary: the front end asks for
 //! health, predictions, parsed slates and taxonomy entries, and Rust holds the client.
 
@@ -14,7 +14,7 @@ use std::sync::{Arc, Mutex};
 use slate_engine::{Engine, EngineError, Health, Prediction, SlateFields, TaxonomyEntry};
 use slate_shell::{
     InstanceGuard, ProbeReply, RenameApplyReply, RenamePlanReply, RenameRequestInput,
-    RenameUndoReply, ScanReply, ShellError, Sidecar, Transcript,
+    RenameUndoReply, ScanReply, ShellError, ShutdownReply, Sidecar, Transcript,
 };
 use tauri::{Manager, State};
 use tauri_plugin_dialog::DialogExt;
@@ -168,6 +168,14 @@ fn taxonomy_entry(
                 entry,
             })
             .map_err(Into::into)
+    })
+}
+
+/// `POST /shutdown` through the shell's client.
+#[tauri::command]
+fn shutdown(shell: State<'_, Arc<Shell>>) -> Result<ShutdownReply, CommandError> {
+    with_engine(&shell, |engine| {
+        slate_shell::shutdown(engine.client()).map_err(Into::into)
     })
 }
 
@@ -338,6 +346,7 @@ pub fn run() {
             parse,
             taxonomy_search,
             taxonomy_entry,
+            shutdown,
             pick_folder,
             pick_file,
             scan_folder,

@@ -12,8 +12,8 @@
 //!   shows, including what the walk skipped and what it could not read.
 //! - [`probe_file`]: reads a container header for the stream parameters a take reports.
 //! - [`picked_path`]: turns a dialog result into the string the front end receives.
-//! - [`parse_slates`], [`taxonomy_search`] and [`taxonomy_entry`]: the engine calls that need
-//!   the token, which stays in Rust.
+//! - [`parse_slates`], [`taxonomy_search`], [`taxonomy_entry`] and [`shutdown`]: the engine
+//!   calls that need the token, which stays in Rust.
 //! - [`transcribe_file`]: decodes one file to 16 kHz mono and reads it with whisper.
 //! - [`rename_plan`], [`rename_apply`] and [`rename_undo`]: the tagger's plan, apply and undo.
 //! - [`write_export`]: writes the CSV or JSONL the front end rendered.
@@ -39,6 +39,7 @@ mod pick;
 mod probe;
 mod rename;
 mod scan;
+mod shutdown;
 mod sidecar;
 mod taxonomy;
 mod transcribe;
@@ -57,6 +58,7 @@ pub use rename::{
     RenameRequestInput, RenameUndoReply,
 };
 pub use scan::{scan_folder, ScanReply, ScannedFile, SkippedPath, UnreadablePath};
+pub use shutdown::{shutdown, ShutdownReply};
 pub use sidecar::{default_root, default_timeouts, Sidecar, OFFLINE_ENV};
 pub use taxonomy::{taxonomy_entry, taxonomy_search};
 pub use transcribe::{

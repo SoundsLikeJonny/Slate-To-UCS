@@ -20,6 +20,7 @@ import {
   RenameApplyReplySchema,
   RenamePlanReplySchema,
   RenameUndoReplySchema,
+  ShutdownResponseSchema,
   TranscriptSchema,
 } from "./schema.ts";
 
@@ -389,6 +390,9 @@ export const ipcFetch: FetchLike = async (input, init) => {
     } catch (error) {
       throw failure(error);
     }
+  }
+  if (method === "POST" && url.pathname === "/shutdown") {
+    return invokeChecked(bridge, "shutdown", {}, ShutdownResponseSchema);
   }
   if (method === "POST" && url.pathname === "/pick/folder") {
     return pick(bridge, "pick_folder");
