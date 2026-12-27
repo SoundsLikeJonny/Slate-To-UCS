@@ -147,6 +147,19 @@ export const IDLE_SCAN: ScanState = {
   isEmpty: false,
 };
 
+/** What the transcription controls show while a run is in flight and after one finishes. */
+export interface TranscriptionState {
+  /** Whether a run is in flight. */
+  readonly isRunning: boolean;
+  /** Rows past `pending`, from {@link transcriptionProgress}. */
+  readonly done: number;
+  /** Every row in the queue, from {@link transcriptionProgress}. */
+  readonly total: number;
+}
+
+/** The transcription controls before anything has run. */
+export const IDLE_TRANSCRIPTION: TranscriptionState = { isRunning: false, done: 0, total: 0 };
+
 /** Props for {@link QueuePanel}. */
 export interface QueuePanelProps {
   /** Every row, in queue order. */
@@ -167,6 +180,14 @@ export interface QueuePanelProps {
   readonly onScan: () => void;
   /** Called when the recursive toggle changes. */
   readonly onRecursiveChange: (recursive: boolean) => void;
+  /** The transcription controls' state. */
+  readonly transcription: TranscriptionState;
+  /** Called when the transcribe button is pressed. */
+  readonly onTranscribe: () => void;
+  /** Called when the cancel button is pressed. */
+  readonly onCancelTranscribe: () => void;
+  /** Called when the retry button is pressed. */
+  readonly onRetryFailed: () => void;
   /** The height of the scroll viewport in pixels. */
   readonly viewportHeight?: number;
 }
@@ -182,6 +203,10 @@ export function QueuePanel({
   scan,
   onScan,
   onRecursiveChange,
+  transcription,
+  onTranscribe,
+  onCancelTranscribe,
+  onRetryFailed,
   viewportHeight = 480,
 }: QueuePanelProps): React.ReactElement {
   const [scrollTop, setScrollTop] = useState(0);
@@ -189,6 +214,10 @@ export function QueuePanel({
   const bodyRef = useRef<HTMLDivElement | null>(null);
 
   const counts = useMemo(() => filterCounts(rows), [rows]);
+  const pendingCount = useMemo(
+    () => rows.filter((row) => row.status === "pending").length,
+    [rows],
+  );
   const visible = useMemo(() => filterRows(rows, filter), [rows, filter]);
   const range = visibleRange(visible.length, scrollTop, viewportHeight);
   const windowed = visible.slice(range.start, range.end);
@@ -210,6 +239,36 @@ export function QueuePanel({
         {scan.skipped > 0 || scan.unreadable > 0 ? (
           <p className="queue__scan-counts">
             {scan.skipped} skipped · {scan.unreadable} unreadable
+          </p>
+        ) : null}
+      </div>
+      <div
+        className="queue__transcribe"
+        role="group"
+        aria-label="Transcription"
+        aria-busy={transcription.isRunning}
+        style={{ display: "flex", gap: "var(--space-2)", alignItems: "center" }}
+      >
+        <button
+          type="button"
+          onClick={onTranscribe}
+          disabled={transcription.isRunning || pendingCount === 0}
+        >
+          Transcribe
+        </button>
+        <button type="button" onClick={onCancelTranscribe} disabled={!transcription.isRunning}>
+          Cancel
+        </button>
+        <button
+          type="button"
+          onClick={onRetryFailed}
+          disabled={transcription.isRunning || counts.failed === 0}
+        >
+          Retry failed
+        </button>
+        {transcription.total > 0 ? (
+          <p className="queue__progress">
+            {`${transcription.done} / ${transcription.total} transcribed`}
           </p>
         ) : null}
       </div>

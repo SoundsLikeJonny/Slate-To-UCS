@@ -1,18 +1,25 @@
 /**
  * The shell: header, split body and status bar.
  *
- * The shell touches the engine in three places, all through the typed client: the status bar
- * probes health, the inspector's taxonomy loads once health reports a warm engine, and the
- * queue's scan control picks a folder, scans it and probes every file it found. A contract
+ * The shell touches the engine in four places, all through the typed client: the status bar
+ * probes health, the inspector's taxonomy loads once health reports a warm engine, the
+ * queue's scan control picks a folder, scans it and probes every file it found, and the
+ * queue's transcribe control runs the transcription driver over the rows. A contract
  * mismatch shows up as a red status with the reason rather than as a blank window.
  */
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { ErrorBoundary } from "./app/ErrorBoundary.tsx";
 import { AboutPanel } from "./app/About.tsx";
 import { ExportPanel } from "./app/ExportPanel.tsx";
 import { Inspector } from "./app/Inspector.tsx";
-import { IDLE_SCAN, QueuePanel, type ScanState } from "./app/Queue.tsx";
+import {
+  IDLE_SCAN,
+  IDLE_TRANSCRIPTION,
+  QueuePanel,
+  type ScanState,
+  type TranscriptionState,
+} from "./app/Queue.tsx";
 import { SplitPane } from "./app/layout.tsx";
 import { ROUTES, routeHref, routeLabel, useRoute } from "./app/router.tsx";
 import { EngineClient, EngineError } from "./lib/engine.ts";
@@ -20,6 +27,8 @@ import {
   applyOverride,
   clearOverride,
   rowsFromScan,
+  transcribeQueue,
+  transcriptionProgress,
   withProbeDuration,
   type QueueFilter,
   type ReviewRow,
@@ -190,6 +199,8 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [scan, setScan] = useState<ScanState>(IDLE_SCAN);
+  const [transcription, setTranscription] = useState<TranscriptionState>(IDLE_TRANSCRIPTION);
+  const cancelRef = useRef(false);
 
   useEffect(() => {
     if (client === undefined) {
@@ -269,6 +280,41 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
     }
   }
 
+  /**
+   * Run the transcription driver over `queue`, mirroring each row into the table as it moves.
+   *
+   * The driver owns the order, the cancel flag and the failure text. This only keeps the table
+   * and the progress line in step, and reads the final progress from the rows it emitted, so a
+   * cancelled row cannot stay `transcribing` and a file dropped mid-run is not overwritten.
+   */
+  async function runTranscription(queue: readonly ReviewRow[]): Promise<void> {
+    const engine = client;
+    if (engine === undefined) return;
+    cancelRef.current = false;
+    let current = queue;
+    setTranscription({ isRunning: true, ...transcriptionProgress(queue) });
+    await transcribeQueue(queue, {
+      transcribe: (path) => engine.transcribe(path),
+      cancelTranscribe: (path) => engine.cancelTranscribe(path),
+      isCancelled: () => cancelRef.current,
+      onRow: (row) => {
+        current = current.map((candidate) => (candidate.id === row.id ? row : candidate));
+        replaceRow(row);
+        setTranscription({ isRunning: true, ...transcriptionProgress(current) });
+      },
+    });
+    setTranscription({ isRunning: false, ...transcriptionProgress(current) });
+  }
+
+  /** Re-run the failed rows only: they go back to `pending`, and the driver skips the rest. */
+  function handleRetryFailed(): void {
+    const reset = rows.map((row): ReviewRow =>
+      row.status === "failed" ? { ...row, status: "pending", error: null } : row,
+    );
+    setRows(reset);
+    void runTranscription(reset);
+  }
+
   return (
     <ErrorBoundary>
       <div className="app">
@@ -302,6 +348,12 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
                     onRecursiveChange={(recursive) => {
                       setScan((current) => ({ ...current, isRecursive: recursive }));
                     }}
+                    transcription={transcription}
+                    onTranscribe={() => void runTranscription(rows)}
+                    onCancelTranscribe={() => {
+                      cancelRef.current = true;
+                    }}
+                    onRetryFailed={handleRetryFailed}
                     onDropFiles={(names) => {
                       setRows((current) => [...current, ...names.map(droppedRow)]);
                     }}
