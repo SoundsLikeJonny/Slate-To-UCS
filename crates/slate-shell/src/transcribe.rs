@@ -675,6 +675,22 @@ mod tests {
         );
     }
 
+    /// Poll until a run is registered under `path`, with a bounded deadline.
+    ///
+    /// The child can reach its own registration before the test thread does, so the
+    /// ordering is waited for rather than assumed.
+    #[cfg(unix)]
+    fn wait_until_registered(path: &Path) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if is_registered(path) {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("no run was registered for {}", path.display());
+    }
+
     /// Poll until the process is gone, with a bounded deadline.
     #[cfg(unix)]
     fn wait_until_gone(pid: u32) {
@@ -724,6 +740,7 @@ mod tests {
             std::thread::spawn(move || run_whisper(&config, &source, &wav))
         };
         let pid = wait_for_pid(&pid_file);
+        wait_until_registered(&source);
 
         let cancelled = cancel_transcribe(&source);
         let error = run
