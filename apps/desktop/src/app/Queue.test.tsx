@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   IDLE_SCAN,
+  IDLE_TRANSCRIPTION,
   OVERSCAN,
   ROW_HEIGHT,
   QueuePanel,
@@ -59,6 +60,10 @@ function renderQueue(overrides: Partial<QueuePanelProps> = {}): void {
       scan={IDLE_SCAN}
       onScan={vi.fn()}
       onRecursiveChange={vi.fn()}
+      transcription={IDLE_TRANSCRIPTION}
+      onTranscribe={vi.fn()}
+      onCancelTranscribe={vi.fn()}
+      onRetryFailed={vi.fn()}
       {...overrides}
     />,
   );
@@ -305,5 +310,57 @@ describe("QueuePanel", () => {
   it("says an empty folder holds no audio", () => {
     renderQueue({ scan: { ...IDLE_SCAN, isEmpty: true } });
     expect(screen.getByText("That folder has no audio files.")).toBeInTheDocument();
+  });
+
+  it("calls onTranscribe when the transcribe button is pressed", async () => {
+    const user = userEvent.setup();
+    const onTranscribe = vi.fn();
+    renderQueue({ rows: [row({ status: "pending", prediction: null })], onTranscribe });
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+    expect(onTranscribe).toHaveBeenCalledOnce();
+  });
+
+  it("disables transcribe when nothing is pending", () => {
+    renderQueue({ rows });
+    expect(screen.getByRole("button", { name: "Transcribe" })).toBeDisabled();
+  });
+
+  it("disables transcribe while a run is in flight", () => {
+    renderQueue({
+      rows: [row({ status: "pending", prediction: null })],
+      transcription: { isRunning: true, done: 0, total: 1 },
+    });
+    expect(screen.getByRole("button", { name: "Transcribe" })).toBeDisabled();
+  });
+
+  it("disables cancel unless a run is in flight", () => {
+    renderQueue({ rows });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  });
+
+  it("enables cancel while a run is in flight", () => {
+    renderQueue({ rows, transcription: { isRunning: true, done: 0, total: 2 } });
+    expect(screen.getByRole("button", { name: "Cancel" })).toBeEnabled();
+  });
+
+  it("shows progress as done over total", () => {
+    renderQueue({ rows, transcription: { isRunning: true, done: 1, total: 2 } });
+    expect(screen.getByText("1 / 2 transcribed")).toBeInTheDocument();
+  });
+
+  it("disables retry when no row failed", () => {
+    renderQueue({ rows });
+    expect(screen.getByRole("button", { name: "Retry failed" })).toBeDisabled();
+  });
+
+  it("calls onRetryFailed when a row failed", async () => {
+    const user = userEvent.setup();
+    const onRetryFailed = vi.fn();
+    renderQueue({
+      rows: [row({ id: "1" }), row({ id: "2", fileName: "b.wav", status: "failed", error: "x" })],
+      onRetryFailed,
+    });
+    await user.click(screen.getByRole("button", { name: "Retry failed" }));
+    expect(onRetryFailed).toHaveBeenCalledOnce();
   });
 });
