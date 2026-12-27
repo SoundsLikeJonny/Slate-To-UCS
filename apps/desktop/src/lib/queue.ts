@@ -5,7 +5,7 @@
  * override rules are testable without rendering a component. The components in
  * `app/Queue.tsx` and `app/Inspector.tsx` only call into this module.
  */
-import type { Decision, Prediction, TaxonomyEntry } from "./schema.ts";
+import type { Decision, Prediction, ProbeReply, ScanReply, TaxonomyEntry } from "./schema.ts";
 
 /** How far through the pipeline one file is. */
 export type RowStatus = "pending" | "transcribing" | "predicting" | "ready" | "failed";
@@ -26,6 +26,39 @@ export interface ReviewRow {
   readonly status: RowStatus;
   /** Why the row failed, when `status` is `failed`. */
   readonly error: string | null;
+  /** The probed length in seconds, or `null` when it is not known; absent before a probe. */
+  readonly durationSeconds?: number | null;
+}
+
+/**
+ * Build one pending row per file a folder scan found.
+ *
+ * `skipped` and `unreadable` paths produce no rows: they are reported beside the queue.
+ */
+export function rowsFromScan(reply: ScanReply): ReviewRow[] {
+  return reply.files.map((file) => ({
+    id: file.path,
+    fileName: file.name,
+    transcript: null,
+    prediction: null,
+    override: null,
+    status: "pending",
+    error: null,
+    durationSeconds: null,
+  }));
+}
+
+/**
+ * Attach a probe's duration to the row it belongs to.
+ *
+ * A probe for another path is ignored, so a mis-paired reply cannot put one file's length
+ * beside another file's name.
+ */
+export function withProbeDuration(row: ReviewRow, probe: ProbeReply): ReviewRow {
+  if (probe.path !== row.id) {
+    return row;
+  }
+  return { ...row, durationSeconds: probe.source.duration_seconds };
 }
 
 /** The filter chips above the table. */

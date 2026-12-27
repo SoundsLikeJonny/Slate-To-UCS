@@ -15,11 +15,13 @@ import {
   isOverridden,
   matchesFilter,
   pendingTexts,
+  rowsFromScan,
   sortByConfidenceAscending,
   summarise,
+  withProbeDuration,
   type ReviewRow,
 } from "./queue.ts";
-import type { Decision, Prediction, TaxonomyEntry } from "./schema.ts";
+import type { Decision, Prediction, ProbeReply, ScanReply, TaxonomyEntry } from "./schema.ts";
 
 function prediction(overrides: Partial<Prediction> = {}): Prediction {
   return {
@@ -54,6 +56,34 @@ function entry(catId: string): TaxonomyEntry {
     category: "DOORS",
     subcategory: "Creak",
     cat_short: catId,
+  };
+}
+
+function scanReply(overrides: Partial<ScanReply> = {}): ScanReply {
+  return {
+    root: "/slates",
+    files: [
+      { path: "/slates/a.wav", name: "a.wav" },
+      { path: "/slates/b.wav", name: "b.wav" },
+    ],
+    skipped: [],
+    unreadable: [],
+    ...overrides,
+  };
+}
+
+function probeReply(overrides: Partial<ProbeReply> = {}): ProbeReply {
+  return {
+    path: "/slates/a.wav",
+    source: {
+      format: "WAV",
+      sample_rate: 48000,
+      channels: 2,
+      layout: "stereo",
+      bits_per_sample: 24,
+      duration_seconds: 12.5,
+    },
+    ...overrides,
   };
 }
 
@@ -389,5 +419,63 @@ describe("summarise", () => {
   it("does not count a no-op override as overridden", () => {
     const rows = [row({ override: "DOORCreak" })];
     expect(summarise(rows).overridden).toBe(0);
+  });
+});
+
+describe("rowsFromScan", () => {
+  it("builds a pending row per file with every pipeline field empty", () => {
+    const rows = rowsFromScan(scanReply());
+
+    expect(rows[0]).toEqual({
+      id: "/slates/a.wav",
+      fileName: "a.wav",
+      transcript: null,
+      prediction: null,
+      override: null,
+      status: "pending",
+      error: null,
+      durationSeconds: null,
+    });
+    expect(rows[1]?.id).toBe("/slates/b.wav");
+  });
+
+  it("returns no rows for an empty scan", () => {
+    expect(rowsFromScan(scanReply({ files: [] }))).toEqual([]);
+  });
+
+  it("ignores skipped and unreadable paths", () => {
+    const rows = rowsFromScan(
+      scanReply({
+        skipped: [{ path: "/slates/notes.txt", reason: "not_audio" }],
+        unreadable: [{ path: "/slates/locked", message: "permission denied" }],
+      }),
+    );
+
+    expect(rows.map((built) => built.id)).toEqual(["/slates/a.wav", "/slates/b.wav"]);
+  });
+});
+
+describe("withProbeDuration", () => {
+  it("attaches the probed duration and leaves the rest of the row alone", () => {
+    const ready = row({ id: "/slates/a.wav", durationSeconds: null });
+
+    const probed = withProbeDuration(ready, probeReply());
+
+    expect(probed).toEqual({ ...ready, durationSeconds: 12.5 });
+  });
+
+  it("keeps a null duration as null", () => {
+    const unknown = probeReply();
+    const probe = { ...unknown, source: { ...unknown.source, duration_seconds: null } };
+
+    expect(withProbeDuration(row({ id: "/slates/a.wav" }), probe).durationSeconds).toBeNull();
+  });
+
+  it("ignores a probe for another path", () => {
+    const ready = row({ id: "/slates/a.wav" });
+
+    const probed = withProbeDuration(ready, probeReply({ path: "/slates/b.wav" }));
+
+    expect(probed).toBe(ready);
   });
 });
