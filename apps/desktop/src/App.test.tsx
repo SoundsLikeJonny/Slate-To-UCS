@@ -731,7 +731,7 @@ describe("App transcription", () => {
     expect(transcribed(calls)).toEqual(["/audio/a.wav", "/audio/b.wav"]);
   });
 
-  it("keeps a row that finished when a cancel arrives late and leaves nothing transcribing", async () => {
+  it("keeps a finished row when a cancel arrives late", async () => {
     const { client, calls, release } = clientScanning(scanReply, { holdFirst: true });
     const user = userEvent.setup();
     await scanInto(user, client);

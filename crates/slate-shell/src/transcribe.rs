@@ -330,6 +330,9 @@ fn run_whisper(
         match running.child().try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => std::thread::sleep(POLL_INTERVAL),
+            // `try_wait` only fails when the handle cannot be queried, which needs a child
+            // this process did not spawn; this one came straight from `spawn`, so the arm is
+            // unreachable and is kept to report the error rather than panic if it ever is not.
             Err(source) => {
                 return Err(TranscribeError::Io {
                     path: config.binary.display().to_string(),
@@ -549,17 +552,15 @@ mod tests {
             binary: script,
             model: PathBuf::from("models/ggml-base.en.bin"),
         };
-        let transcript = run_whisper(
-            &config,
-            &dir.path().join("take.wav"),
-            &dir.path().join("prepared.wav"),
-        )
-        .expect("transcript");
+        let source = dir.path().join("take.wav");
+        let transcript =
+            run_whisper(&config, &source, &dir.path().join("prepared.wav")).expect("transcript");
 
         assert_eq!(transcript.text(), "door creak");
         assert!(
-            !is_registered(&dir.path().join("take.wav")),
-            "a finished run must leave no registry entry"
+            !is_registered(&source),
+            "a finished run must leave no registry entry for {}",
+            source.display()
         );
     }
 
@@ -581,12 +582,9 @@ mod tests {
             model: PathBuf::from("models/ggml-base.en.bin"),
         };
 
-        let error = run_whisper(
-            &config,
-            &dir.path().join("take.wav"),
-            &dir.path().join("prepared.wav"),
-        )
-        .expect_err("exit 3");
+        let source = dir.path().join("take.wav");
+        let error =
+            run_whisper(&config, &source, &dir.path().join("prepared.wav")).expect_err("exit 3");
 
         assert!(
             matches!(
@@ -596,8 +594,9 @@ mod tests {
             "got {error:?}"
         );
         assert!(
-            !is_registered(&dir.path().join("take.wav")),
-            "a failed run must leave no registry entry"
+            !is_registered(&source),
+            "a failed run must leave no registry entry for {}",
+            source.display()
         );
     }
 
@@ -652,13 +651,18 @@ mod tests {
 
     #[test]
     fn cancelling_an_unknown_path_reports_false() {
-        let cancelled = cancel_transcribe(Path::new("/no/such/slate/take.wav"));
+        let path = Path::new("/no/such/slate/take.wav");
 
-        assert!(!cancelled, "no run was in flight for that path");
+        let cancelled = cancel_transcribe(path);
+
+        assert!(
+            !cancelled,
+            "no run was in flight for {}, so the cancel must report false",
+            path.display()
+        );
     }
 
     /// Poll for the pid the fake whisper writes, with a bounded deadline.
-    #[cfg(unix)]
     fn wait_for_pid(pid_file: &Path) -> u32 {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
@@ -679,7 +683,6 @@ mod tests {
     ///
     /// The child can reach its own registration before the test thread does, so the
     /// ordering is waited for rather than assumed.
-    #[cfg(unix)]
     fn wait_until_registered(path: &Path) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
@@ -708,6 +711,26 @@ mod tests {
         }
         assert!(!alive(), "pid {pid} is still alive after the cancel");
     }
+
+    /// Poll until the process is gone, with a bounded deadline.
+    #[cfg(windows)]
+    fn wait_until_gone(pid: u32) {
+        let alive = || {
+            let filter = format!("PID eq {pid}");
+            std::process::Command::new("tasklist")
+                .args(["/FI", &filter, "/NH"])
+                .output()
+                .is_ok_and(|output| {
+                    String::from_utf8_lossy(&output.stdout).contains(&pid.to_string())
+                })
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline && alive() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!alive(), "pid {pid} is still alive after the cancel");
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_cancel_kills_a_long_running_whisper_and_leaves_no_child() {
@@ -748,7 +771,7 @@ mod tests {
             .expect("the run thread panicked")
             .expect_err("cancelled");
 
-        assert!(cancelled, "the run was in flight");
+        assert!(cancelled, "the run for {} was in flight", source.display());
         assert!(
             matches!(error, ShellError::Transcribe(TranscribeError::Cancelled)),
             "got {error:?}"
@@ -756,7 +779,60 @@ mod tests {
         wait_until_gone(pid);
         assert!(
             !is_registered(&source),
-            "a cancelled run must leave no registry entry"
+            "a cancelled run must leave no registry entry for {}",
+            source.display()
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_cancel_kills_a_long_running_whisper_and_leaves_no_child() {
+        let _spawn = SPAWN_LOCK.lock().expect("spawn lock");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let script = dir.path().join("whisper-cli.cmd");
+        let pid_file = dir.path().join("whisper.pid");
+        // cmd has no pid variable, so the batch asks PowerShell for the pid of its own parent,
+        // which is the cmd that `Cancellable` spawned and that the cancel kills.
+        std::fs::write(
+            &script,
+            format!(
+                "@echo off\r\npowershell -NoProfile -Command \"(Get-CimInstance Win32_Process \
+                 -Filter ('ProcessId=' + $PID)).ParentProcessId | Out-File -Encoding ascii \
+                 -NoNewline '{}'\"\r\nping -n 60 127.0.0.1 > NUL\r\n",
+                pid_file.display()
+            ),
+        )
+        .expect("script");
+
+        let config = WhisperConfig {
+            binary: script,
+            model: PathBuf::from("models/ggml-base.en.bin"),
+        };
+        let source = dir.path().join("take.wav");
+        let wav = dir.path().join("prepared.wav");
+        let run = {
+            let source = source.clone();
+            std::thread::spawn(move || run_whisper(&config, &source, &wav))
+        };
+        let pid = wait_for_pid(&pid_file);
+        wait_until_registered(&source);
+
+        let cancelled = cancel_transcribe(&source);
+        let error = run
+            .join()
+            .expect("the run thread panicked")
+            .expect_err("cancelled");
+
+        assert!(cancelled, "the run for {} was in flight", source.display());
+        assert!(
+            matches!(error, ShellError::Transcribe(TranscribeError::Cancelled)),
+            "got {error:?}"
+        );
+        wait_until_gone(pid);
+        assert!(
+            !is_registered(&source),
+            "a cancelled run must leave no registry entry for {}",
+            source.display()
         );
     }
 }

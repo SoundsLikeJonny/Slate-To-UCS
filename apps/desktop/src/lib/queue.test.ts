@@ -515,7 +515,12 @@ function driver(options: { cancelAfter?: number; fail?: readonly string[] } = {}
   return {
     transcribe,
     cancelTranscribe,
-    deps: { transcribe, cancelTranscribe, isCancelled: () => cancelRequested, onRow: () => undefined },
+    deps: {
+      transcribe,
+      cancelTranscribe,
+      isCancelled: () => cancelRequested,
+      onRow: () => undefined,
+    },
   };
 }
 
@@ -555,7 +560,11 @@ describe("transcribeQueue", () => {
 
     expect(transcribe.mock.calls).toEqual([["1"], ["3"]]);
     expect(run.cancelled).toBe(false);
-    expect(run.rows.map((changed) => changed.status)).toEqual(["predicting", "ready", "predicting"]);
+    expect(run.rows.map((changed) => changed.status)).toEqual([
+      "predicting",
+      "ready",
+      "predicting",
+    ]);
     expect(transcriptionProgress(run.rows)).toEqual({ done: 3, total: 3 });
   });
 
@@ -637,5 +646,27 @@ describe("transcribeQueue", () => {
 
     expect(run).toEqual({ rows: [], cancelled: false });
     expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it("ignores an emitted row whose id the queue no longer holds", async () => {
+    const rows = [pending("1"), pending("2")];
+    const { deps } = driver();
+    let rewrites = 1;
+
+    const run = await transcribeQueue(rows, {
+      ...deps,
+      onRow: (changed) => {
+        // A store that rewrites the id it was handed leaves the next emit for that row
+        // matching nothing, which is the branch under test.
+        if (rewrites > 0) {
+          rewrites -= 1;
+          (changed as { id: string }).id = "/slates/unknown.wav";
+        }
+      },
+    });
+
+    expect(run.cancelled).toBe(false);
+    expect(run.rows[1]).toMatchObject({ id: "2", status: "predicting" });
+    expect(Object.keys(run.rows)).toEqual(["0", "1"]);
   });
 });
