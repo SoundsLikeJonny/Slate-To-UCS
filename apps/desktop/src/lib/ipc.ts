@@ -12,6 +12,7 @@ import {
   type EngineErrorKind,
   type FetchLike,
 } from "./engine.ts";
+import { PickReplySchema } from "./schema.ts";
 
 /**
  * The endpoint the client is constructed with inside Tauri.
@@ -131,6 +132,32 @@ function bodyOf(init: RequestInit | undefined): Record<string, unknown> | undefi
   }
 }
 
+/**
+ * Whether a body field is a non-empty list of strings.
+ *
+ * The shell's `parse` command takes `Vec<String>`, so an absent field would reach the engine
+ * as an empty list and a wrong element type would fail deserialisation as a transport error.
+ */
+function isTextList(value: unknown): value is string[] {
+  return (
+    Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === "string")
+  );
+}
+
+/**
+ * Decode one path segment, or `undefined` when the escape is malformed.
+ *
+ * `decodeURIComponent` throws a `URIError` for `%ZZ`, and that throw would leave
+ * {@link ipcFetch} as a non-`EngineError` the UI cannot branch on.
+ */
+function decodeSegment(segment: string): string | undefined {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return undefined;
+  }
+}
+
 /** How long the first health probe waits for a cold sidecar. */
 const READY_TIMEOUT_MS = 30_000;
 
@@ -143,6 +170,29 @@ const DEFAULT_TAXONOMY_LIMIT = 20;
 /** Wait one poll interval. */
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
+}
+
+/**
+ * Run one picker command and validate its reply.
+ *
+ * The shell answers the chosen path or `null`; anything else is a contract break the UI must
+ * see as a schema failure rather than as a cancelled dialog.
+ */
+async function pick(
+  bridge: TauriInternals,
+  command: "pick_folder" | "pick_file",
+): Promise<Response> {
+  let reply: unknown;
+  try {
+    reply = await bridge.invoke(command);
+  } catch (error) {
+    throw failure(error);
+  }
+  const parsed = PickReplySchema.safeParse({ path: reply });
+  if (!parsed.success) {
+    throw new EngineError("schema", `the ${command} reply did not match the contract`);
+  }
+  return json(parsed.data);
 }
 
 /**
@@ -237,10 +287,12 @@ export const ipcFetch: FetchLike = async (input, init) => {
     if (body === undefined) {
       return json({ message: "the parse body is not JSON" }, 400);
     }
+    const texts = body["texts"];
+    if (!isTextList(texts)) {
+      return json({ message: "the parse body has no texts" }, 400);
+    }
     try {
-      const reply = await bridge.invoke("parse", {
-        texts: (body["texts"] as string[] | undefined) ?? [],
-      });
+      const reply = await bridge.invoke("parse", { texts });
       return json(reply);
     } catch (error) {
       throw failure(error);
@@ -252,7 +304,7 @@ export const ipcFetch: FetchLike = async (input, init) => {
       return json({ message: "the taxonomy search has no q" }, 400);
     }
     const raw = url.searchParams.get("limit");
-    const limit = raw === null ? DEFAULT_TAXONOMY_LIMIT : Number(raw);
+    const limit = raw === null || raw === "" ? DEFAULT_TAXONOMY_LIMIT : Number(raw);
     if (!Number.isInteger(limit) || limit < 0) {
       return json({ message: "the taxonomy limit is not a non-negative integer" }, 400);
     }
@@ -264,7 +316,10 @@ export const ipcFetch: FetchLike = async (input, init) => {
     }
   }
   if (method === "GET" && url.pathname.startsWith("/taxonomy/")) {
-    const catId = decodeURIComponent(url.pathname.slice("/taxonomy/".length));
+    const catId = decodeSegment(url.pathname.slice("/taxonomy/".length));
+    if (catId === undefined) {
+      return json({ message: "the taxonomy cat_id escape is malformed" }, 400);
+    }
     if (catId === "") {
       return json({ message: "the taxonomy route has no cat_id" }, 400);
     }
@@ -276,18 +331,10 @@ export const ipcFetch: FetchLike = async (input, init) => {
     }
   }
   if (method === "POST" && url.pathname === "/pick/folder") {
-    try {
-      return json({ path: await bridge.invoke("pick_folder") });
-    } catch (error) {
-      throw failure(error);
-    }
+    return pick(bridge, "pick_folder");
   }
   if (method === "POST" && url.pathname === "/pick/file") {
-    try {
-      return json({ path: await bridge.invoke("pick_file") });
-    } catch (error) {
-      throw failure(error);
-    }
+    return pick(bridge, "pick_file");
   }
   return json({ message: `no IPC route for ${method} ${url.pathname}` }, 404);
 };

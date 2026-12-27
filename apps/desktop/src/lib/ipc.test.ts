@@ -364,6 +364,45 @@ describe("ipcFetch", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it("answers 400 when the parse body has no texts", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/parse", {
+      method: "POST",
+      body: JSON.stringify({}),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the parse texts are empty", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/parse", {
+      method: "POST",
+      body: JSON.stringify({ texts: [] }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when a parse text is not a string", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/parse", {
+      method: "POST",
+      body: JSON.stringify({ texts: ["a door", 5] }),
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it("routes GET /taxonomy/search with the query and the limit", async () => {
     const invoke = vi.fn(async () => ({ schema_version: 1, entries: [] }));
     bridge(invoke);
@@ -407,6 +446,15 @@ describe("ipcFetch", () => {
     expect(invoke).not.toHaveBeenCalled();
   });
 
+  it("defaults the taxonomy limit when the parameter is empty", async () => {
+    const invoke = vi.fn(async () => ({ schema_version: 1, entries: [] }));
+    bridge(invoke);
+
+    await ipcFetch("http://ipc.invalid/taxonomy/search?q=window&limit=", { method: "GET" });
+
+    expect(invoke).toHaveBeenCalledWith("taxonomy_search", { query: "window", limit: 20 });
+  });
+
   it("routes GET /taxonomy/{cat_id} with the decoded id", async () => {
     const invoke = vi.fn(async () => ({ schema_version: 1, entry: {} }));
     bridge(invoke);
@@ -422,6 +470,16 @@ describe("ipcFetch", () => {
     bridge(invoke);
 
     const response = await ipcFetch("http://ipc.invalid/taxonomy/", { method: "GET" });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the taxonomy cat_id escape is malformed", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/%ZZ", { method: "GET" });
 
     expect(response.status).toBe(400);
     expect(invoke).not.toHaveBeenCalled();
@@ -457,6 +515,17 @@ describe("ipcFetch", () => {
 
     expect(invoke).toHaveBeenCalledWith("pick_file");
     await expect(response.json()).resolves.toEqual({ path: "/slates/take.wav" });
+  });
+
+  it("fails with the schema kind when the picker reply is not a path", async () => {
+    bridge(async () => 5);
+
+    const error = await ipcFetch("http://ipc.invalid/pick/folder", { method: "POST" }).catch(
+      (caught: unknown) => caught,
+    );
+
+    expect(error).toBeInstanceOf(EngineError);
+    expect((error as EngineError).kind).toBe("schema");
   });
 
   it("fails when the bridge is missing", async () => {

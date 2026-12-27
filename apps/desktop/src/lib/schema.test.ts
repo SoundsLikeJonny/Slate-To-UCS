@@ -2,11 +2,14 @@ import { describe, expect, it } from "vitest";
 
 import {
   HealthSchema,
+  ParseResponseSchema,
+  PickReplySchema,
   PredictionSchema,
   PredictResponseSchema,
   ProbeReplySchema,
   SCHEMA_VERSION,
   ScanReplySchema,
+  SlateFieldsSchema,
   TaxonomyEntrySchema,
   isSupportedSchemaVersion,
 } from "./schema.ts";
@@ -32,6 +35,27 @@ const prediction = {
   confidence: 0.91,
   decision: "confident",
   filename: "DOORCreak_Door Creak_NONE_NONE",
+};
+
+const slateFields = {
+  raw_text: "door creak slow interior take two",
+  description: "door creak slow",
+  project: "harbour",
+  location: "stage 4",
+  microphones: ["MKH416"],
+  mic_types: ["shotgun"],
+  mic_setup: ["interior"],
+  recorder: "Sound Devices 833",
+  sample_rate: 48_000,
+  bit_depth: "24",
+  take: "2",
+  scene: "12",
+  slate: "12A",
+  perspective: ["close"],
+  date: "2026-12-25",
+  creator: "NONE",
+  notes: "wind off",
+  unparsed: ["um"],
 };
 
 describe("isSupportedSchemaVersion", () => {
@@ -122,6 +146,13 @@ describe("PredictionSchema", () => {
     expect(parsed.alternatives).toHaveLength(1);
     expect(parsed.categories?.[0]?.category).toBe("DOOR");
   });
+
+  it("parses a prediction carrying a slate", () => {
+    const parsed = PredictionSchema.parse({ ...prediction, slate: slateFields });
+
+    expect(parsed.slate?.raw_text).toBe("door creak slow interior take two");
+    expect(parsed.slate?.sample_rate).toBe(48_000);
+  });
 });
 
 describe("PredictResponseSchema", () => {
@@ -145,6 +176,70 @@ describe("PredictResponseSchema", () => {
     });
 
     expect(result.success).toBe(false);
+  });
+});
+
+describe("SlateFieldsSchema", () => {
+  it("parses every contract field", () => {
+    const parsed = SlateFieldsSchema.parse(slateFields);
+
+    expect(parsed.description).toBe("door creak slow");
+    expect(parsed.microphones).toEqual(["MKH416"]);
+    expect(parsed.unparsed).toEqual(["um"]);
+  });
+
+  it("accepts a slate with only the required fields", () => {
+    const parsed = SlateFieldsSchema.parse({ raw_text: "a door", description: "a door" });
+
+    expect(parsed.project).toBeUndefined();
+    expect(parsed.microphones).toBeUndefined();
+  });
+
+  it("accepts a null optional field", () => {
+    const parsed = SlateFieldsSchema.parse({
+      raw_text: "a door",
+      description: "a door",
+      take: null,
+      notes: null,
+    });
+
+    expect(parsed.take).toBeNull();
+  });
+
+  it("rejects a slate without a raw_text", () => {
+    const { raw_text: _rawText, ...withoutRawText } = slateFields;
+
+    expect(SlateFieldsSchema.safeParse(withoutRawText).success).toBe(false);
+  });
+
+  it("rejects a non-integer sample rate", () => {
+    const result = SlateFieldsSchema.safeParse({ ...slateFields, sample_rate: 48_000.5 });
+
+    expect(result.success).toBe(false);
+  });
+});
+
+describe("ParseResponseSchema", () => {
+  it("parses a real parse reply", () => {
+    const parsed = ParseResponseSchema.parse({ schema_version: 1, slates: [slateFields] });
+
+    expect(parsed.slates).toHaveLength(1);
+    expect(parsed.slates[0]?.raw_text).toBe("door creak slow interior take two");
+    expect(parsed.slates[0]?.recorder).toBe("Sound Devices 833");
+  });
+
+  it("parses an empty reply", () => {
+    const parsed = ParseResponseSchema.parse({ schema_version: 1, slates: [] });
+
+    expect(parsed.slates).toHaveLength(0);
+  });
+
+  it("rejects a slate missing the description", () => {
+    const { description: _description, ...withoutDescription } = slateFields;
+
+    expect(
+      ParseResponseSchema.safeParse({ schema_version: 1, slates: [withoutDescription] }).success,
+    ).toBe(false);
   });
 });
 
@@ -253,16 +348,27 @@ describe("ProbeReplySchema", () => {
 });
 
 describe("TaxonomyEntrySchema", () => {
-  it("parses an entry without a description", () => {
+  it("parses an entry without an explanation", () => {
     const parsed = TaxonomyEntrySchema.parse({
       cat_id: "WNDWSlam",
       category: "WNDW",
       subcategory: "Slam",
       cat_short: "WNDWSlam",
-      category_full: "Windows",
     });
 
-    expect(parsed.description).toBeUndefined();
+    expect(parsed.explanation).toBeUndefined();
+  });
+
+  it("parses an entry with an explanation", () => {
+    const parsed = TaxonomyEntrySchema.parse({
+      cat_id: "WNDWSlam",
+      category: "WNDW",
+      subcategory: "Slam",
+      cat_short: "WNDWSlam",
+      explanation: "A window slam",
+    });
+
+    expect(parsed.explanation).toBe("A window slam");
   });
 
   it("rejects an entry without a cat_id", () => {
@@ -271,8 +377,35 @@ describe("TaxonomyEntrySchema", () => {
         category: "WNDW",
         subcategory: "Slam",
         cat_short: "WNDWSlam",
-        category_full: "Windows",
       }).success,
     ).toBe(false);
+  });
+
+  it("rejects an entry without a cat_short", () => {
+    expect(
+      TaxonomyEntrySchema.safeParse({
+        cat_id: "WNDWSlam",
+        category: "WNDW",
+        subcategory: "Slam",
+      }).success,
+    ).toBe(false);
+  });
+});
+
+describe("PickReplySchema", () => {
+  it("parses a cancelled picker as a null path", () => {
+    const parsed = PickReplySchema.parse({ path: null });
+
+    expect(parsed.path).toBeNull();
+  });
+
+  it("parses a chosen path", () => {
+    const parsed = PickReplySchema.parse({ path: "/slates" });
+
+    expect(parsed.path).toBe("/slates");
+  });
+
+  it("rejects a reply without a path", () => {
+    expect(PickReplySchema.safeParse({}).success).toBe(false);
   });
 });

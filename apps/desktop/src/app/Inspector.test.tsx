@@ -37,7 +37,7 @@ function row(overrides: Partial<ReviewRow> = {}): ReviewRow {
 }
 
 function entry(catId: string, category = "DOORS", subcategory = "Creak"): TaxonomyEntry {
-  return { cat_id: catId, category, subcategory, cat_short: catId, category_full: category };
+  return { cat_id: catId, category, subcategory, cat_short: catId };
 }
 
 const TAXONOMY: TaxonomyEntry[] = [

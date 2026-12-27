@@ -108,13 +108,14 @@ describe("EngineClient.parse and taxonomy", () => {
   it("returns the slates from /parse", async () => {
     const { fetch } = stub({
       schema_version: 1,
-      slates: [{ description: "door creak", fx_name: "Door Creak", keywords: ["Door"] }],
+      slates: [{ raw_text: "door creak", description: "door creak", take: "2" }],
     });
     const client = new EngineClient({ endpoint, fetch });
 
     const slates = await client.parse(["door creak"]);
 
-    expect(slates[0]?.fx_name).toBe("Door Creak");
+    expect(slates[0]?.raw_text).toBe("door creak");
+    expect(slates[0]?.take).toBe("2");
   });
 
   it("encodes the search query and limit", async () => {
@@ -143,7 +144,7 @@ describe("EngineClient.parse and taxonomy", () => {
         category: "DOOR",
         subcategory: "Creak",
         cat_short: "DOORCreak",
-        category_full: "Doors",
+        explanation: "A door creak",
       },
     });
     const client = new EngineClient({ endpoint, fetch });

@@ -34,14 +34,24 @@ export const CategoryScoreSchema = z.object({
 
 /** Slate fields parsed from a description without running the classifier. */
 export const SlateFieldsSchema = z.object({
+  raw_text: z.string(),
   description: z.string(),
-  fx_name: z.string(),
-  keywords: z.array(z.string()),
-  creator_id: z.string().nullable().optional(),
-  source_id: z.string().nullable().optional(),
-  user_category: z.string().nullable().optional(),
-  vendor_category: z.string().nullable().optional(),
-  user_data: z.string().nullable().optional(),
+  project: z.string().nullable().optional(),
+  location: z.string().nullable().optional(),
+  microphones: z.array(z.string()).optional(),
+  mic_types: z.array(z.string()).optional(),
+  mic_setup: z.array(z.string()).optional(),
+  recorder: z.string().nullable().optional(),
+  sample_rate: z.number().int().nullable().optional(),
+  bit_depth: z.string().nullable().optional(),
+  take: z.string().nullable().optional(),
+  scene: z.string().nullable().optional(),
+  slate: z.string().nullable().optional(),
+  perspective: z.array(z.string()).optional(),
+  date: z.string().nullable().optional(),
+  creator: z.string().nullable().optional(),
+  notes: z.string().nullable().optional(),
+  unparsed: z.array(z.string()).optional(),
 });
 
 /** One prediction, as returned by `POST /predict`. */
@@ -83,8 +93,7 @@ export const TaxonomyEntrySchema = z.object({
   category: z.string(),
   subcategory: z.string(),
   cat_short: z.string(),
-  category_full: z.string(),
-  description: z.string().optional(),
+  explanation: z.string().optional(),
 });
 
 /** The `/taxonomy/search` envelope. */

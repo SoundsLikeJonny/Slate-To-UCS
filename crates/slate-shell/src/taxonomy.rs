@@ -37,7 +37,10 @@ mod tests {
     use super::*;
     use crate::stub::{client_on, spawn_router};
 
-    const ENTRY: &str = r#"{"cat_id":"WNDWSlam","category":"WNDW","subcategory":"Slam","cat_short":"WNDWSlam","explanation":"A window slam"}"#;
+    const ENTRY: &str = concat!(
+        r#"{"cat_id":"WNDWSlam","category":"WNDW","subcategory":"Slam","#,
+        r#""cat_short":"WNDWSlam","explanation":"A window slam"}"#
+    );
 
     #[test]
     fn search_returns_the_entries() {

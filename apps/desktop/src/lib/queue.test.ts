@@ -54,7 +54,6 @@ function entry(catId: string): TaxonomyEntry {
     category: "DOORS",
     subcategory: "Creak",
     cat_short: catId,
-    category_full: "Doors",
   };
 }
 
