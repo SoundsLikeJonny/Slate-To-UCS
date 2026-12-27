@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -58,6 +58,85 @@ function clientFailingWith(error: unknown): EngineClient {
   return { health: () => Promise.reject(error) } as unknown as EngineClient;
 }
 
+/** One request a scan client received, so a test can assert what the UI sent. */
+interface ScanCall {
+  readonly path: string;
+  readonly body: unknown;
+}
+
+/** A scan reply with two files and nothing skipped. */
+const scanReply = {
+  root: "/audio",
+  files: [
+    { path: "/audio/a.wav", name: "a.wav" },
+    { path: "/audio/b.wav", name: "b.wav" },
+  ],
+  skipped: [],
+  unreadable: [],
+};
+
+/**
+ * A client that answers health, taxonomy, the folder picker, the scan and the probe.
+ *
+ * `root: null` stands for a cancelled picker, and a non-200 `scanStatus` or `probeStatus`
+ * stands for an engine that refuses that route.
+ */
+function clientScanning(
+  reply: unknown,
+  options: { root?: string | null; scanStatus?: number; probeStatus?: number } = {},
+): { client: EngineClient; calls: ScanCall[] } {
+  const calls: ScanCall[] = [];
+  const fetch: FetchLike = (input, init) => {
+    const url = new URL(input);
+    const body: unknown = init?.body === undefined ? undefined : JSON.parse(String(init.body));
+    calls.push({ path: url.pathname, body });
+    switch (url.pathname) {
+      case "/health":
+        return Promise.resolve(new Response(JSON.stringify(health)));
+      case "/taxonomy/search":
+        return Promise.resolve(
+          new Response(JSON.stringify({ schema_version: 1, entries: taxonomyEntries })),
+        );
+      case "/pick/folder":
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              schema_version: 1,
+              path: options.root === undefined ? "/audio" : options.root,
+            }),
+          ),
+        );
+      case "/scan":
+        return Promise.resolve(
+          new Response(JSON.stringify(reply), { status: options.scanStatus ?? 200 }),
+        );
+      case "/probe":
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              schema_version: 1,
+              path: (body as { path: string }).path,
+              source: {
+                format: "wav",
+                sample_rate: 48000,
+                channels: 2,
+                layout: "stereo",
+                bits_per_sample: 24,
+                duration_seconds: 1.5,
+              },
+            }),
+            { status: options.probeStatus ?? 200 },
+          ),
+        );
+      default:
+        return Promise.resolve(
+          new Response(JSON.stringify({ message: "unexpected" }), { status: 404 }),
+        );
+    }
+  };
+  return { client: new EngineClient({ endpoint, fetch }), calls };
+}
+
 /** Drop one file onto the queue and select the row it adds. */
 function dropAndSelect(name: string): void {
   fireEvent.drop(screen.getByTestId("drop-zone"), {
@@ -103,6 +182,7 @@ function inspectorRow(catId: string): ReviewRow {
     override: null,
     status: "ready",
     error: null,
+    durationSeconds: null,
   };
 }
 
@@ -459,6 +539,105 @@ describe("App", () => {
     });
 
     expect(screen.queryByRole("option", { name: /STALECat/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("App folder scan", () => {
+  it("populates the queue from a scan with paths and durations", async () => {
+    const { client, calls } = clientScanning(scanReply);
+    render(<App client={client} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+
+    const queue = within(screen.getByRole("region", { name: "Queue" }));
+    expect(await queue.findByText("a.wav")).toBeInTheDocument();
+    expect(queue.getByText("b.wav")).toBeInTheDocument();
+    expect(queue.getAllByText("1.5s")).toHaveLength(2);
+    expect(screen.getByRole("checkbox", { name: "Include subfolders" })).toBeChecked();
+    const probed = calls
+      .filter((call) => call.path === "/probe")
+      .map((call) => (call.body as { path: string }).path);
+    expect(probed).toEqual(["/audio/a.wav", "/audio/b.wav"]);
+    expect(calls.find((call) => call.path === "/scan")?.body).toEqual({
+      root: "/audio",
+      recursive: true,
+    });
+  });
+
+  it("adds nothing when the picker is cancelled", async () => {
+    const { client, calls } = clientScanning(scanReply, { root: null });
+    render(<App client={client} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Scan folder" })).toBeEnabled();
+    });
+    expect(calls.some((call) => call.path === "/scan")).toBe(false);
+    expect(screen.queryByText("a.wav")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("says so when the folder holds no audio", async () => {
+    const { client } = clientScanning({ ...scanReply, files: [] });
+    render(<App client={client} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+
+    expect(await screen.findByText("That folder has no audio files.")).toBeInTheDocument();
+  });
+
+  it("shows the engine error when the scan fails", async () => {
+    const { client } = clientScanning({ message: "no" }, { scanStatus: 500 });
+    render(<App client={client} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "status: engine returned 500 for POST /scan",
+    );
+    expect(screen.getByRole("region", { name: "Queue" })).toBeInTheDocument();
+  });
+
+  it("shows the skipped and unreadable counts beside the queue", async () => {
+    const { client } = clientScanning({
+      ...scanReply,
+      skipped: [{ path: "/audio/notes.txt", reason: "extension" }],
+      unreadable: [{ path: "/audio/locked", message: "denied" }],
+    });
+    render(<App client={client} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+
+    expect(await screen.findByText("1 skipped · 1 unreadable")).toBeInTheDocument();
+  });
+
+  it("sends the recursive toggle to the scan", async () => {
+    const { client, calls } = clientScanning(scanReply);
+    render(<App client={client} />);
+
+    fireEvent.click(screen.getByRole("checkbox", { name: "Include subfolders" }));
+    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+
+    await waitFor(() => {
+      expect(calls.some((call) => call.path === "/scan")).toBe(true);
+    });
+    expect(calls.find((call) => call.path === "/scan")?.body).toEqual({
+      root: "/audio",
+      recursive: false,
+    });
+  });
+
+  it("leaves a row without a duration when its probe fails", async () => {
+    const { client } = clientScanning(scanReply, { probeStatus: 500 });
+    render(<App client={client} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Scan folder" }));
+
+    const queue = within(screen.getByRole("region", { name: "Queue" }));
+    expect(await queue.findByText("a.wav")).toBeInTheDocument();
+    expect(queue.queryByText("1.5s")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });
 });
 
