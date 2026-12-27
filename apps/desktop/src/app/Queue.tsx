@@ -96,15 +96,29 @@ export function durationLabel(seconds: number | null): string {
  * The placeholder for an empty table.
  *
  * A filter that matches nothing and a folder that holds no audio are different answers to
- * the same empty table, so the wording names which one happened.
+ * the same empty table, so the wording names which one happened. A scan that skipped or could
+ * not read paths is named too: a non-recursive scan of a folder whose audio lives in subfolders
+ * reports no files and one skipped path, and "no audio files" would then be wrong.
  */
-export function emptyText(rowCount: number, isEmptyScan: boolean): string {
+export function emptyText(
+  rowCount: number,
+  isEmptyScan: boolean,
+  skipped = 0,
+  unreadable = 0,
+): string {
   if (rowCount > 0) {
     return "No rows match this filter.";
   }
-  return isEmptyScan
-    ? "That folder has no audio files."
-    : "No recordings yet. Drop files or scan a folder.";
+  if (!isEmptyScan) {
+    return "No recordings yet. Drop files or scan a folder.";
+  }
+  if (skipped > 0 || unreadable > 0) {
+    const parts: string[] = [];
+    if (skipped > 0) parts.push(`${skipped} skipped`);
+    if (unreadable > 0) parts.push(`${unreadable} unreadable`);
+    return `No audio files in this folder. ${parts.join(" and ")}.`;
+  }
+  return "That folder has no audio files.";
 }
 
 /** What the scan control shows while a scan runs and after one finishes. */
@@ -267,7 +281,9 @@ export function QueuePanel({
           </div>
         </div>
         {visible.length === 0 ? (
-          <p className="placeholder">{emptyText(rows.length, scan.isEmpty)}</p>
+          <p className="placeholder">
+            {emptyText(rows.length, scan.isEmpty, scan.skipped, scan.unreadable)}
+          </p>
         ) : null}
       </div>
     </section>

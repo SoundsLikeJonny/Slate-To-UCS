@@ -151,6 +151,16 @@ describe("emptyText", () => {
     expect(emptyText(0, true)).toBe("That folder has no audio files.");
   });
 
+  it("names the skipped paths when a scan found no files but skipped some", () => {
+    expect(emptyText(0, true, 1, 0)).toBe("No audio files in this folder. 1 skipped.");
+  });
+
+  it("names both the skipped and the unreadable paths", () => {
+    expect(emptyText(0, true, 2, 3)).toBe(
+      "No audio files in this folder. 2 skipped and 3 unreadable.",
+    );
+  });
+
   it("says nothing has been added yet", () => {
     expect(emptyText(0, false)).toBe("No recordings yet. Drop files or scan a folder.");
   });
