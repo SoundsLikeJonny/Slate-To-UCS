@@ -559,16 +559,42 @@ describe("transcribeQueue", () => {
     expect(transcriptionProgress(run.rows)).toEqual({ done: 3, total: 3 });
   });
 
-  it("stops after the row in flight and cancels it once", async () => {
+  it("stops before the next row when a cancel arrives after a row completes", async () => {
     const rows = [pending("1"), pending("2")];
     const { deps, transcribe, cancelTranscribe } = driver({ cancelAfter: 1 });
 
     const run = await transcribeQueue(rows, deps);
 
     expect(transcribe.mock.calls).toEqual([["1"]]);
+    expect(cancelTranscribe).not.toHaveBeenCalled();
+    expect(run.cancelled).toBe(true);
+    expect(run.rows.map((changed) => changed.status)).toEqual(["predicting", "pending"]);
+  });
+
+  it("keeps the last row predicting when a cancel arrives after it completes", async () => {
+    const { deps, transcribe, cancelTranscribe } = driver({ cancelAfter: 1 });
+
+    const run = await transcribeQueue([pending("1")], deps);
+
+    expect(transcribe.mock.calls).toEqual([["1"]]);
+    expect(cancelTranscribe).not.toHaveBeenCalled();
+    expect(run.cancelled).toBe(false);
+    expect(run.rows[0]?.status).toBe("predicting");
+  });
+
+  it("resolves when the engine refuses the cancel of a cancelled run", async () => {
+    const cancelTranscribe = vi.fn(() => Promise.reject(new Error("engine gone")));
+
+    const run = await transcribeQueue([pending("1"), pending("2")], {
+      transcribe: () => Promise.reject(new EngineError("cancelled", "the run was cancelled")),
+      cancelTranscribe,
+      isCancelled: () => false,
+      onRow: () => undefined,
+    });
+
     expect(cancelTranscribe.mock.calls).toEqual([["1"]]);
     expect(run.cancelled).toBe(true);
-    expect(run.rows[1]?.status).toBe("pending");
+    expect(run.rows.map((changed) => changed.status)).toEqual(["pending", "pending"]);
   });
 
   it("marks a failed transcription and continues to the next row", async () => {

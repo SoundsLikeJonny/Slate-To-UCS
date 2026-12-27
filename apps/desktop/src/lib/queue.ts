@@ -294,11 +294,30 @@ export function transcriptionProgress(rows: readonly ReviewRow[]): {
 }
 
 /**
+ * Ask the engine to stop a run, ignoring a rejection.
+ *
+ * Cancellation is best-effort: the row state is what the caller acts on, so a cancel the
+ * engine refuses or cannot answer must not reject the run and leave the panel busy.
+ */
+async function cancelQuietly(
+  cancelTranscribe: (path: string) => Promise<boolean>,
+  path: string,
+): Promise<void> {
+  try {
+    await cancelTranscribe(path);
+  } catch {
+    // The run is already gone or the engine is unreachable; nothing left to stop.
+  }
+}
+
+/**
  * Transcribe every pending row, one at a time, in queue order.
  *
  * `deps` supplies the engine calls, the cancel flag and the row callback, so a test drives
  * the run with stubs and no timers. A cancel stops the run after the row in flight, which
- * goes back to `pending`; a failed row is marked and the run continues.
+ * goes back to `pending`; a failed row is marked and the run continues. A cancel that
+ * arrives after a row finished stops the run without touching that row, and reports
+ * `cancelled` only when a pending row was left behind. The promise always resolves.
  */
 export async function transcribeQueue(
   rows: readonly ReviewRow[],
@@ -315,7 +334,7 @@ export async function transcribeQueue(
     if (index >= 0) current[index] = row;
     deps.onRow(row);
   };
-  for (const row of rows) {
+  for (const [index, row] of rows.entries()) {
     if (row.status !== "pending") continue;
     if (deps.isCancelled()) return { rows: current, cancelled: true };
     const transcribing: ReviewRow = { ...row, status: "transcribing", error: null };
@@ -328,12 +347,14 @@ export async function transcribeQueue(
         continue;
       }
       emit({ ...row, status: "pending", error: null });
-      await deps.cancelTranscribe(row.id);
+      await cancelQuietly(deps.cancelTranscribe, row.id);
       return { rows: current, cancelled: true };
     }
     if (deps.isCancelled()) {
-      await deps.cancelTranscribe(row.id);
-      return { rows: current, cancelled: true };
+      // The transcript is applied and nothing is in flight, so this row is not cancelled;
+      // only a row still waiting is, and only then does the run report a cancel.
+      const waiting = rows.slice(index + 1).some((candidate) => candidate.status === "pending");
+      return { rows: current, cancelled: waiting };
     }
   }
   return { rows: current, cancelled: false };

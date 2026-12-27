@@ -731,7 +731,7 @@ describe("App transcription", () => {
     expect(transcribed(calls)).toEqual(["/audio/a.wav", "/audio/b.wav"]);
   });
 
-  it("cancels the row in flight and leaves nothing transcribing", async () => {
+  it("keeps a row that finished when a cancel arrives late and leaves nothing transcribing", async () => {
     const { client, calls, release } = clientScanning(scanReply, { holdFirst: true });
     const user = userEvent.setup();
     await scanInto(user, client);
@@ -752,9 +752,8 @@ describe("App transcription", () => {
       expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
     });
     expect(queue.queryByText("transcribing")).not.toBeInTheDocument();
-    expect(calls.filter((call) => call.path === "/transcribe/cancel")).toEqual([
-      { path: "/transcribe/cancel", body: { path: "/audio/a.wav" } },
-    ]);
+    expect(queue.getByText("predicting")).toBeInTheDocument();
+    expect(calls.filter((call) => call.path === "/transcribe/cancel")).toEqual([]);
   });
 
   it("retries only the failed rows", async () => {
