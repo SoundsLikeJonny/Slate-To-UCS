@@ -27,6 +27,7 @@ const ALL_KINDS: Record<EngineErrorKind, true> = {
   status: true,
   audio: true,
   probe_unsupported: true,
+  cancelled: true,
   internal: true,
   not_ready: true,
 };
@@ -690,7 +691,7 @@ describe("ipcFetch", () => {
   });
 });
 
-/** The six shell routes, with a body, the invoke arguments and a reply that matches. */
+/** The seven shell routes, with a body, the invoke arguments and a reply that matches. */
 const SHELL_ROUTES = [
   {
     route: "/shutdown",
@@ -705,6 +706,13 @@ const SHELL_ROUTES = [
     body: { path: "/slates/take.wav" },
     args: { path: "/slates/take.wav" },
     reply: { segments: [{ start_ms: 0, end_ms: 900, text: "door" }] },
+  },
+  {
+    route: "/transcribe/cancel",
+    command: "cancel_transcribe",
+    body: { path: "/slates/take.wav" },
+    args: { path: "/slates/take.wav" },
+    reply: { cancelled: true },
   },
   {
     route: "/rename/plan",
@@ -763,6 +771,9 @@ const BAD_SHELL_BODIES: ReadonlyArray<readonly [string, string, string]> = [
   ["/transcribe", "not json", "the transcribe body is not JSON"],
   ["/transcribe", "{}", "the transcribe body has no path"],
   ["/transcribe", '{"path":5}', "the transcribe body has no path"],
+  ["/transcribe/cancel", "not json", "the transcribe cancel body is not JSON"],
+  ["/transcribe/cancel", "{}", "the transcribe cancel body has no path"],
+  ["/transcribe/cancel", '{"path":5}', "the transcribe cancel body has no path"],
   ["/rename/plan", "not json", "the rename plan body is not JSON"],
   ["/rename/plan", '{"requests":[]}', "the rename plan body has no directory"],
   ["/rename/plan", '{"directory":"/slates"}', "the rename plan body has no requests"],
@@ -789,6 +800,11 @@ const BAD_SHELL_REPLIES = [
     route: "/transcribe",
     body: '{"path":"/slates/take.wav"}',
     reply: { segments: [{ start_ms: -1, end_ms: 0, text: "door" }] },
+  },
+  {
+    route: "/transcribe/cancel",
+    body: '{"path":"/slates/take.wav"}',
+    reply: { cancelled: "yes" },
   },
   {
     route: "/rename/plan",

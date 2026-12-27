@@ -1,7 +1,7 @@
 //! The Slate window: one instance, one sidecar, one IPC surface.
 //!
 //! Everything that can be tested without a display lives in `slate-shell` and
-//! `slate-engine`. This crate wires those to a window and exposes fifteen commands to the
+//! `slate-engine`. This crate wires those to a window and exposes sixteen commands to the
 //! front end. The engine token never crosses the IPC boundary: the front end asks for
 //! health, predictions, parsed slates and taxonomy entries, and Rust holds the client.
 
@@ -222,6 +222,16 @@ async fn transcribe(path: String) -> Result<Transcript, CommandError> {
     slate_shell::transcribe_file(std::path::Path::new(&path), &scratch).map_err(Into::into)
 }
 
+/// Cancel a transcription that is in flight for `path`.
+///
+/// Returns `false` when no run is in flight, which is not an error: the run may have
+/// finished between the recordist's click and this call. The transcribing thread kills and
+/// reaps whisper on its next poll, so this returns without waiting for it.
+#[tauri::command]
+fn cancel_transcribe(path: String) -> bool {
+    slate_shell::cancel_transcribe(std::path::Path::new(&path))
+}
+
 /// Plan a set of renames without touching a file.
 #[tauri::command]
 fn rename_plan(
@@ -352,6 +362,7 @@ pub fn run() {
             scan_folder,
             probe_file,
             transcribe,
+            cancel_transcribe,
             rename_plan,
             rename_apply,
             rename_undo,

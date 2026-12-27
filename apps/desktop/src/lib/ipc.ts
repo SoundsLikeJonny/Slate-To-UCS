@@ -6,7 +6,7 @@
  * client and the token, so every call goes over IPC instead, and this shim presents the
  * same {@link FetchLike} shape {@link EngineClient} already accepts.
  */
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 
 import {
   EngineError,
@@ -23,6 +23,14 @@ import {
   ShutdownResponseSchema,
   TranscriptSchema,
 } from "./schema.ts";
+
+/**
+ * The `cancel_transcribe` reply.
+ *
+ * `cancelled` is `false` when no run was in flight, which is not an error: the run may have
+ * finished between the recordist's click and the call.
+ */
+const TranscribeCancelReplySchema = z.object({ cancelled: z.boolean() });
 
 /**
  * The endpoint the client is constructed with inside Tauri.
@@ -76,6 +84,7 @@ function describe(error: unknown): string {
 const SHELL_KINDS: ReadonlySet<string> = new Set([
   "audio",
   "probe_unsupported",
+  "cancelled",
   "internal",
   "not_ready",
   "transport",
@@ -419,6 +428,17 @@ export const ipcFetch: FetchLike = async (input, init) => {
       return json({ message: "the transcribe body has no path" }, 400);
     }
     return invokeChecked(bridge, "transcribe", { path }, TranscriptSchema);
+  }
+  if (method === "POST" && url.pathname === "/transcribe/cancel") {
+    const body = bodyOf(init);
+    if (body === undefined) {
+      return json({ message: "the transcribe cancel body is not JSON" }, 400);
+    }
+    const path = body["path"];
+    if (typeof path !== "string" || path === "") {
+      return json({ message: "the transcribe cancel body has no path" }, 400);
+    }
+    return invokeChecked(bridge, "cancel_transcribe", { path }, TranscribeCancelReplySchema);
   }
   if (method === "POST" && url.pathname === "/rename/plan") {
     const body = bodyOf(init);

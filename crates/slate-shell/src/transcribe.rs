@@ -493,13 +493,19 @@ mod tests {
 
     #[test]
     fn a_missing_binary_reports_not_installed() {
+        let _spawn = SPAWN_LOCK.lock().expect("spawn lock");
         let dir = tempfile::tempdir().expect("temp dir");
         let config = WhisperConfig {
             binary: dir.path().join("absent-whisper"),
             model: PathBuf::from("models/ggml-base.en.bin"),
         };
 
-        let error = run_whisper(&config, &dir.path().join("take.wav")).expect_err("missing");
+        let error = run_whisper(
+            &config,
+            &dir.path().join("take.wav"),
+            &dir.path().join("prepared.wav"),
+        )
+        .expect_err("missing");
 
         assert_eq!(error.kind(), "transcribe");
         assert!(
@@ -527,6 +533,7 @@ mod tests {
     fn a_fake_whisper_writes_the_transcript() {
         use std::os::unix::fs::PermissionsExt;
 
+        let _spawn = SPAWN_LOCK.lock().expect("spawn lock");
         let dir = tempfile::tempdir().expect("temp dir");
         let script = dir.path().join("whisper-cli");
         std::fs::write(
@@ -542,9 +549,18 @@ mod tests {
             binary: script,
             model: PathBuf::from("models/ggml-base.en.bin"),
         };
-        let transcript = run_whisper(&config, &dir.path().join("take.wav")).expect("transcript");
+        let transcript = run_whisper(
+            &config,
+            &dir.path().join("take.wav"),
+            &dir.path().join("prepared.wav"),
+        )
+        .expect("transcript");
 
         assert_eq!(transcript.text(), "door creak");
+        assert!(
+            !is_registered(&dir.path().join("take.wav")),
+            "a finished run must leave no registry entry"
+        );
     }
 
     #[cfg(unix)]
@@ -552,6 +568,7 @@ mod tests {
     fn a_failing_whisper_reports_the_exit_status() {
         use std::os::unix::fs::PermissionsExt;
 
+        let _spawn = SPAWN_LOCK.lock().expect("spawn lock");
         let dir = tempfile::tempdir().expect("temp dir");
         let script = dir.path().join("whisper-cli");
         std::fs::write(&script, "#!/bin/sh\nexit 3\n").expect("script");
@@ -564,7 +581,12 @@ mod tests {
             model: PathBuf::from("models/ggml-base.en.bin"),
         };
 
-        let error = run_whisper(&config, &dir.path().join("take.wav")).expect_err("exit 3");
+        let error = run_whisper(
+            &config,
+            &dir.path().join("take.wav"),
+            &dir.path().join("prepared.wav"),
+        )
+        .expect_err("exit 3");
 
         assert!(
             matches!(
@@ -573,6 +595,10 @@ mod tests {
             ),
             "got {error:?}"
         );
+        assert!(
+            !is_registered(&dir.path().join("take.wav")),
+            "a failed run must leave no registry entry"
+        );
     }
 
     #[cfg(unix)]
@@ -580,6 +606,7 @@ mod tests {
     fn a_whisper_that_writes_nothing_reports_the_missing_output() {
         use std::os::unix::fs::PermissionsExt;
 
+        let _spawn = SPAWN_LOCK.lock().expect("spawn lock");
         let dir = tempfile::tempdir().expect("temp dir");
         let script = dir.path().join("whisper-cli");
         std::fs::write(&script, "#!/bin/sh\nexit 0\n").expect("script");
@@ -592,7 +619,12 @@ mod tests {
             model: PathBuf::from("models/ggml-base.en.bin"),
         };
 
-        let error = run_whisper(&config, &dir.path().join("take.wav")).expect_err("no json");
+        let error = run_whisper(
+            &config,
+            &dir.path().join("take.wav"),
+            &dir.path().join("prepared.wav"),
+        )
+        .expect_err("no json");
 
         assert!(
             matches!(
@@ -600,6 +632,114 @@ mod tests {
                 ShellError::Transcribe(TranscribeError::MissingOutput(_))
             ),
             "got {error:?}"
+        );
+    }
+
+    /// Serialises the tests that write an executable and spawn it.
+    ///
+    /// `fork` inherits every open descriptor, so a script another thread is still writing
+    /// makes `exec` fail with `ETXTBSY`. Holding this across write, chmod and spawn removes
+    /// that window without a retry.
+    static SPAWN_LOCK: Mutex<()> = Mutex::new(());
+
+    /// Whether a run is still registered under `path`, which every finished run must clear.
+    ///
+    /// The registry is process-global and the test binary runs tests in parallel, so the
+    /// invariant is per path rather than "the registry is empty".
+    fn is_registered(path: &Path) -> bool {
+        registry().contains_key(path)
+    }
+
+    #[test]
+    fn cancelling_an_unknown_path_reports_false() {
+        let cancelled = cancel_transcribe(Path::new("/no/such/slate/take.wav"));
+
+        assert!(!cancelled, "no run was in flight for that path");
+    }
+
+    /// Poll for the pid the fake whisper writes, with a bounded deadline.
+    #[cfg(unix)]
+    fn wait_for_pid(pid_file: &Path) -> u32 {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline {
+            if let Ok(text) = std::fs::read_to_string(pid_file) {
+                if let Ok(pid) = text.trim().parse() {
+                    return pid;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!(
+            "the fake whisper never wrote its pid to {}",
+            pid_file.display()
+        );
+    }
+
+    /// Poll until the process is gone, with a bounded deadline.
+    #[cfg(unix)]
+    fn wait_until_gone(pid: u32) {
+        let alive = || {
+            std::process::Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|status| status.success())
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline && alive() {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(!alive(), "pid {pid} is still alive after the cancel");
+    }
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_kills_a_long_running_whisper_and_leaves_no_child() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let _spawn = SPAWN_LOCK.lock().expect("spawn lock");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let script = dir.path().join("whisper-cli");
+        let pid_file = dir.path().join("whisper.pid");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\nprintf '%s' \"$$\" > '{}'\nexec sleep 60\n",
+                pid_file.display()
+            ),
+        )
+        .expect("script");
+        let mut permissions = std::fs::metadata(&script).expect("meta").permissions();
+        permissions.set_mode(0o755);
+        std::fs::set_permissions(&script, permissions).expect("chmod");
+
+        let config = WhisperConfig {
+            binary: script,
+            model: PathBuf::from("models/ggml-base.en.bin"),
+        };
+        let source = dir.path().join("take.wav");
+        let wav = dir.path().join("prepared.wav");
+        let run = {
+            let source = source.clone();
+            std::thread::spawn(move || run_whisper(&config, &source, &wav))
+        };
+        let pid = wait_for_pid(&pid_file);
+
+        let cancelled = cancel_transcribe(&source);
+        let error = run
+            .join()
+            .expect("the run thread panicked")
+            .expect_err("cancelled");
+
+        assert!(cancelled, "the run was in flight");
+        assert!(
+            matches!(error, ShellError::Transcribe(TranscribeError::Cancelled)),
+            "got {error:?}"
+        );
+        wait_until_gone(pid);
+        assert!(
+            !is_registered(&source),
+            "a cancelled run must leave no registry entry"
         );
     }
 }

@@ -57,6 +57,7 @@ export type EngineErrorKind =
   | "status"
   | "audio"
   | "probe_unsupported"
+  | "cancelled"
   | "internal"
   | "not_ready";
 
