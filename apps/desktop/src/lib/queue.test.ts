@@ -1,14 +1,17 @@
 import { describe, expect, it } from "vitest";
 
+import { EngineError } from "./engine.ts";
 import {
   PREDICT_BATCH_SIZE,
   QUEUE_FILTERS,
   applyOverride,
+  applyTranscript,
   chunk,
   clearOverride,
   effectiveCatId,
   effectiveConfidence,
   effectiveDecision,
+  failRow,
   filterCounts,
   filterLabel,
   filterRows,
@@ -18,10 +21,19 @@ import {
   rowsFromScan,
   sortByConfidenceAscending,
   summarise,
+  transcribeQueue,
+  transcriptionProgress,
   withProbeDuration,
   type ReviewRow,
 } from "./queue.ts";
-import type { Decision, Prediction, ProbeReply, ScanReply, TaxonomyEntry } from "./schema.ts";
+import type {
+  Decision,
+  Prediction,
+  ProbeReply,
+  ScanReply,
+  TaxonomyEntry,
+  Transcript,
+} from "./schema.ts";
 
 function prediction(overrides: Partial<Prediction> = {}): Prediction {
   return {
@@ -478,5 +490,126 @@ describe("withProbeDuration", () => {
     const probed = withProbeDuration(ready, probeReply({ path: "/slates/b.wav" }));
 
     expect(probed).toBe(ready);
+  });
+});
+
+function transcript(...texts: string[]): Transcript {
+  return {
+    segments: texts.map((text, index) => ({ start_ms: index, end_ms: index + 1, text })),
+  };
+}
+
+function pending(id: string): ReviewRow {
+  return row({ id, transcript: null, prediction: null, status: "pending" });
+}
+
+/** A driver harness that records its calls and can cancel during one transcription. */
+function driver(options: { cancelAfter?: number; fail?: readonly string[] } = {}) {
+  let cancelRequested = false;
+  const transcribe = vi.fn((path: string) => {
+    if (options.fail?.includes(path) === true) return Promise.reject(new Error("no speech"));
+    if (options.cancelAfter === transcribe.mock.calls.length) cancelRequested = true;
+    return Promise.resolve(transcript(`slate ${path}`));
+  });
+  const cancelTranscribe = vi.fn(() => Promise.resolve(true));
+  return {
+    transcribe,
+    cancelTranscribe,
+    deps: { transcribe, cancelTranscribe, isCancelled: () => cancelRequested, onRow: () => undefined },
+  };
+}
+
+describe("row updates", () => {
+  it("joins the segment text and moves the row to predicting", () => {
+    const applied = applyTranscript(row({ status: "transcribing" }), transcript("door", "creak"));
+
+    expect(applied).toMatchObject({ transcript: "door creak", status: "predicting", error: null });
+  });
+
+  it("marks the row failed with its message", () => {
+    expect(failRow(row({ status: "transcribing" }), "no speech")).toMatchObject({
+      status: "failed",
+      error: "no speech",
+    });
+  });
+});
+
+describe("transcriptionProgress", () => {
+  it("counts only rows past pending", () => {
+    const rows = [pending("1"), row({ id: "2", status: "transcribing" }), row({ id: "3" })];
+
+    expect(transcriptionProgress(rows)).toEqual({ done: 2, total: 3 });
+  });
+
+  it("reports an empty queue as zero of zero", () => {
+    expect(transcriptionProgress([])).toEqual({ done: 0, total: 0 });
+  });
+});
+
+describe("transcribeQueue", () => {
+  it("transcribes every pending row in order and reports progress", async () => {
+    const rows = [pending("1"), row({ id: "2" }), pending("3")];
+    const { deps, transcribe } = driver();
+
+    const run = await transcribeQueue(rows, deps);
+
+    expect(transcribe.mock.calls).toEqual([["1"], ["3"]]);
+    expect(run.cancelled).toBe(false);
+    expect(run.rows.map((changed) => changed.status)).toEqual(["predicting", "ready", "predicting"]);
+    expect(transcriptionProgress(run.rows)).toEqual({ done: 3, total: 3 });
+  });
+
+  it("stops after the row in flight and cancels it once", async () => {
+    const rows = [pending("1"), pending("2")];
+    const { deps, transcribe, cancelTranscribe } = driver({ cancelAfter: 1 });
+
+    const run = await transcribeQueue(rows, deps);
+
+    expect(transcribe.mock.calls).toEqual([["1"]]);
+    expect(cancelTranscribe.mock.calls).toEqual([["1"]]);
+    expect(run.cancelled).toBe(true);
+    expect(run.rows[1]?.status).toBe("pending");
+  });
+
+  it("marks a failed transcription and continues to the next row", async () => {
+    const rows = [pending("1"), pending("2")];
+    const { deps, transcribe } = driver({ fail: ["1"] });
+
+    const run = await transcribeQueue(rows, deps);
+
+    expect(transcribe.mock.calls).toEqual([["1"], ["2"]]);
+    expect(run.rows[0]).toMatchObject({ status: "failed", error: "no speech" });
+    expect(run.rows[1]?.status).toBe("predicting");
+  });
+
+  it("returns the row in flight to pending when the engine reports a cancel", async () => {
+    const cancelTranscribe = vi.fn(() => Promise.resolve(true));
+    const run = await transcribeQueue([pending("1"), pending("2")], {
+      transcribe: () => Promise.reject(new EngineError("cancelled", "the run was cancelled")),
+      cancelTranscribe,
+      isCancelled: () => false,
+      onRow: () => undefined,
+    });
+
+    expect(run.rows.map((changed) => changed.status)).toEqual(["pending", "pending"]);
+    expect(cancelTranscribe.mock.calls).toEqual([["1"]]);
+  });
+
+  it("stops before the first row when a cancel is already requested", async () => {
+    const { deps, transcribe } = driver();
+
+    const run = await transcribeQueue([pending("1")], { ...deps, isCancelled: () => true });
+
+    expect(run).toEqual({ rows: [pending("1")], cancelled: true });
+    expect(transcribe).not.toHaveBeenCalled();
+  });
+
+  it("does nothing for an empty queue", async () => {
+    const { deps, transcribe } = driver();
+
+    const run = await transcribeQueue([], deps);
+
+    expect(run).toEqual({ rows: [], cancelled: false });
+    expect(transcribe).not.toHaveBeenCalled();
   });
 });
