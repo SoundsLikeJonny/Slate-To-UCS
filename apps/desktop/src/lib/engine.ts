@@ -6,7 +6,7 @@
  * becomes an {@link EngineError} with a `kind` the UI can branch on and a message it can
  * show verbatim.
  */
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 
 import {
   HealthSchema,
@@ -18,6 +18,7 @@ import {
   ShutdownResponseSchema,
   TaxonomyEntryResponseSchema,
   TaxonomySearchResponseSchema,
+  TranscriptSchema,
   isSupportedSchemaVersion,
   type Health,
   type Prediction,
@@ -25,6 +26,7 @@ import {
   type ScanReply,
   type SlateFields,
   type TaxonomyEntry,
+  type Transcript,
 } from "./schema.ts";
 
 /** Where the engine listens and the token to present. */
@@ -100,6 +102,9 @@ function kindForStatus(status: number): EngineErrorKind {
   }
 }
 
+/** The `POST /transcribe/cancel` reply: whether a run was in flight. */
+const TranscribeCancelReplySchema = z.object({ cancelled: z.boolean() });
+
 /** A client bound to one endpoint. */
 export class EngineClient {
   readonly #endpoint: Endpoint;
@@ -135,6 +140,22 @@ export class EngineClient {
       texts: [...texts],
     });
     return response.slates;
+  }
+
+  /** `POST /transcribe`: the transcript for one audio file. */
+  async transcribe(path: string): Promise<Transcript> {
+    return this.#request("POST", "/transcribe", TranscriptSchema, { path });
+  }
+
+  /** `POST /transcribe/cancel`: whether a run was in flight for `path`. */
+  async cancelTranscribe(path: string): Promise<boolean> {
+    const response = await this.#request(
+      "POST",
+      "/transcribe/cancel",
+      TranscribeCancelReplySchema,
+      { path },
+    );
+    return response.cancelled;
   }
 
   /** `GET /taxonomy/search`. */

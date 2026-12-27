@@ -365,3 +365,35 @@ describe("EngineClient failures", () => {
     spy.mockRestore();
   });
 });
+
+describe("EngineClient.transcribe", () => {
+  it("posts the path and returns the segments", async () => {
+    const { fetch, calls } = stub({ segments: [{ start_ms: 0, end_ms: 900, text: "door creak" }] });
+
+    const transcript = await new EngineClient({ endpoint, fetch }).transcribe("/slates/a.wav");
+
+    expect(calls[0]?.[0]).toBe("http://127.0.0.1:8731/transcribe");
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ path: "/slates/a.wav" });
+    expect(transcript.segments[0]?.text).toBe("door creak");
+  });
+});
+
+describe("EngineClient.cancelTranscribe", () => {
+  it("posts the path and returns whether a run was in flight", async () => {
+    const { fetch, calls } = stub({ cancelled: true });
+
+    await expect(
+      new EngineClient({ endpoint, fetch }).cancelTranscribe("/slates/a.wav"),
+    ).resolves.toBe(true);
+    expect(calls[0]?.[0]).toBe("http://127.0.0.1:8731/transcribe/cancel");
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ path: "/slates/a.wav" });
+  });
+
+  it("returns false when no run was in flight", async () => {
+    const { fetch } = stub({ cancelled: false });
+
+    await expect(
+      new EngineClient({ endpoint, fetch }).cancelTranscribe("/slates/a.wav"),
+    ).resolves.toBe(false);
+  });
+});
