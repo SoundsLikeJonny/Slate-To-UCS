@@ -1,8 +1,21 @@
-import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { App, StatusBar, probeEngine, statusText, statusTone, type EngineStatus } from "./App.tsx";
-import { EngineClient, type FetchLike } from "./lib/engine.ts";
+import {
+  App,
+  StatusBar,
+  TAXONOMY_LIMIT,
+  loadTaxonomy,
+  probeEngine,
+  statusText,
+  statusTone,
+  type EngineStatus,
+} from "./App.tsx";
+import { Inspector } from "./app/Inspector.tsx";
+import { EngineClient, EngineError, type FetchLike } from "./lib/engine.ts";
+import { IPC_ENDPOINT, ipcFetch } from "./lib/ipc.ts";
+import type { ReviewRow } from "./lib/queue.ts";
+import type { Prediction, TaxonomyEntry } from "./lib/schema.ts";
 
 const health = {
   schema_version: 1,
@@ -16,10 +29,81 @@ const health = {
   category_threshold: 0.55,
 };
 
+const taxonomyEntries = [
+  { cat_id: "DOORCreak", category: "DOOR", subcategory: "Creak", cat_short: "DOORCreak" },
+  { cat_id: "WNDWSlam", category: "WNDW", subcategory: "Slam", cat_short: "WNDWSlam" },
+];
+
+const endpoint = { baseUrl: "http://127.0.0.1:1", token: "t" };
+
 function clientReturning(body: unknown, status = 200): EngineClient {
   const fetch: FetchLike = () =>
     Promise.resolve(new Response(JSON.stringify(body), { status }));
-  return new EngineClient({ endpoint: { baseUrl: "http://127.0.0.1:1", token: "t" }, fetch });
+  return new EngineClient({ endpoint, fetch });
+}
+
+/** A client that answers health, then the taxonomy list with `entries` and `status`. */
+function clientWithTaxonomy(entries: unknown, status = 200): EngineClient {
+  const fetch: FetchLike = (input) =>
+    Promise.resolve(
+      new URL(input).pathname === "/health"
+        ? new Response(JSON.stringify(health))
+        : new Response(JSON.stringify({ schema_version: 1, entries }), { status }),
+    );
+  return new EngineClient({ endpoint, fetch });
+}
+
+/** A client whose health probe rejects with `error`, for the failure paths. */
+function clientFailingWith(error: unknown): EngineClient {
+  return { health: () => Promise.reject(error) } as unknown as EngineClient;
+}
+
+/** Drop one file onto the queue and select the row it adds. */
+function dropAndSelect(name: string): void {
+  fireEvent.drop(screen.getByTestId("drop-zone"), {
+    dataTransfer: { files: [new File(["x"], name, { type: "audio/wav" })] },
+  });
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(name.replace(".", "\\.")) }));
+}
+
+/** Install a stub IPC bridge on the global the Tauri window carries. */
+function bridge(
+  invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>,
+): void {
+  (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+}
+
+afterEach(() => {
+  delete (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+});
+
+/** A prediction whose file name carries `catId`, for the inspector's CatID check. */
+function predictionFor(catId: string): Prediction {
+  return {
+    cat_id: catId,
+    category: "DOORS",
+    subcategory: "Creak",
+    cat_short: catId,
+    category_full: "Doors",
+    confidence: 0.5,
+    decision: "confident",
+    filename: `${catId}_Door Creak_NONE_NONE`,
+    keywords: [],
+    alternatives: [],
+  };
+}
+
+/** A ready row whose file name carries `catId`. */
+function inspectorRow(catId: string): ReviewRow {
+  return {
+    id: "/tmp/a.wav",
+    fileName: "a.wav",
+    transcript: "door creak",
+    prediction: predictionFor(catId),
+    override: null,
+    status: "ready",
+    error: null,
+  };
 }
 
 describe("probeEngine", () => {
@@ -36,6 +120,86 @@ describe("probeEngine", () => {
     if (status.state === "unavailable") {
       expect(status.reason).toContain("unauthorised");
     }
+  });
+
+  it("reports a schema refusal with both versions", async () => {
+    const status = await probeEngine(clientReturning({ ...health, schema_version: 2 }));
+
+    expect(status).toEqual({ state: "schema_refused", engineVersion: 2, clientVersion: 1 });
+  });
+
+  it("does not read a version out of a shape mismatch", async () => {
+    const status = await probeEngine(clientReturning({ schema_version: 1 }));
+
+    expect(status.state).toBe("unavailable");
+  });
+
+  it("reads a schema refusal from the shell's schema_mismatch kind", async () => {
+    bridge(async () => {
+      throw {
+        kind: "schema_mismatch",
+        message: "ttucs serve speaks schema_version 2, this client supports 1",
+      };
+    });
+    const client = new EngineClient({ endpoint: IPC_ENDPOINT, fetch: ipcFetch });
+
+    const status = await probeEngine(client);
+
+    expect(status).toEqual({ state: "schema_refused", engineVersion: 2, clientVersion: 1 });
+  });
+
+  it("does not read a version out of a number too large to be one", async () => {
+    const message = `engine speaks schema_version ${"9".repeat(400)}, this client supports 1`;
+
+    const status = await probeEngine(clientFailingWith(new EngineError("schema", message)));
+
+    expect(status.state).toBe("unavailable");
+  });
+
+  it("reports an unavailable engine when the failure is not an engine error", async () => {
+    const status = await probeEngine(clientFailingWith(new Error("boom")));
+
+    expect(status).toEqual({ state: "unavailable", reason: "Error: boom" });
+  });
+});
+
+describe("loadTaxonomy", () => {
+  it("asks the search route for the list in taxonomy order", async () => {
+    const urls: string[] = [];
+    const fetch: FetchLike = (input) => {
+      urls.push(input);
+      return Promise.resolve(
+        new Response(JSON.stringify({ schema_version: 1, entries: taxonomyEntries })),
+      );
+    };
+    const client = new EngineClient({ endpoint, fetch });
+
+    const load = await loadTaxonomy(client);
+
+    expect(urls[0]).toBe(`http://127.0.0.1:1/taxonomy/search?q=&limit=${TAXONOMY_LIMIT}`);
+    expect(load.entries).toHaveLength(2);
+    expect(load.truncated).toBe(false);
+  });
+
+  it("reports a reply that fills the cap as truncated", async () => {
+    const full = Array.from({ length: TAXONOMY_LIMIT }, (_, index) => ({
+      cat_id: `CAT${index}`,
+      category: "DOORS",
+      subcategory: "Creak",
+      cat_short: `CAT${index}`,
+    }));
+
+    const load = await loadTaxonomy(clientWithTaxonomy(full));
+
+    expect(load.entries).toHaveLength(TAXONOMY_LIMIT);
+    expect(load.truncated).toBe(true);
+  });
+
+  it("returns no entries when the engine refuses", async () => {
+    const load = await loadTaxonomy(clientReturning({ error: "no" }, 500));
+
+    expect(load.entries).toEqual([]);
+    expect(load.truncated).toBe(false);
   });
 });
 
@@ -56,6 +220,12 @@ describe("statusTone", () => {
 
   it("is danger when unavailable", () => {
     expect(statusTone({ state: "unavailable", reason: "x" })).toBe("danger");
+  });
+
+  it("is danger when the engine speaks another schema version", () => {
+    const status: EngineStatus = { state: "schema_refused", engineVersion: 2, clientVersion: 1 };
+
+    expect(statusTone(status)).toBe("danger");
   });
 });
 
@@ -83,6 +253,14 @@ describe("statusText", () => {
     expect(statusText({ state: "unavailable", reason: "transport: refused" })).toContain(
       "transport: refused",
     );
+  });
+
+  it("names both versions when the engine speaks another schema version", () => {
+    const text = statusText({ state: "schema_refused", engineVersion: 2, clientVersion: 1 });
+
+    expect(text).toContain("schema_version 2");
+    expect(text).toContain("this client supports 1");
+    expect(text).toContain("update Slate-To-UCS");
   });
 });
 
@@ -140,11 +318,187 @@ describe("App", () => {
     });
   });
 
+  it("does not mention schema_version for a healthy engine", async () => {
+    render(<App client={clientReturning(health)} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("ttucs 0.3.0");
+    });
+
+    expect(screen.getByRole("status")).not.toHaveTextContent("schema_version");
+  });
+
   it("reports an unreachable engine in the status bar", async () => {
     render(<App client={clientReturning({ error: "no" }, 500)} />);
 
     await waitFor(() => {
       expect(screen.getByRole("status")).toHaveTextContent("Engine unavailable");
     });
+  });
+
+  it("loads the taxonomy into the inspector", async () => {
+    render(<App client={clientWithTaxonomy(taxonomyEntries)} />);
+
+    dropAndSelect("a.wav");
+
+    expect(await screen.findByRole("option", { name: /DOORCreak/ })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /WNDWSlam/ })).toBeInTheDocument();
+  });
+
+  it("leaves the window usable when the taxonomy fails to load", async () => {
+    render(<App client={clientWithTaxonomy([], 500)} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("ttucs 0.3.0");
+    });
+
+    dropAndSelect("a.wav");
+
+    expect(screen.getByRole("region", { name: "Queue" })).toBeInTheDocument();
+    expect(screen.queryAllByRole("option")).toHaveLength(0);
+  });
+
+  it("shows a schema refusal in danger", async () => {
+    render(<App client={clientReturning({ ...health, schema_version: 2 })} />);
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("schema_version 2");
+    });
+
+    expect(screen.getByRole("status").querySelector(".status__dot")).toHaveClass(
+      "status__dot--danger",
+    );
+  });
+
+  it("loads the taxonomy again once health reports healthy", async () => {
+    let taxonomyCalls = 0;
+    bridge(async (command) => {
+      if (command === "health") return health;
+      taxonomyCalls += 1;
+      if (taxonomyCalls === 1) {
+        throw { kind: "not_ready", message: "the engine is still starting" };
+      }
+      return { schema_version: 1, entries: taxonomyEntries };
+    });
+    const client = new EngineClient({ endpoint: IPC_ENDPOINT, fetch: ipcFetch });
+
+    render(<App client={client} />);
+    dropAndSelect("a.wav");
+
+    expect(await screen.findByRole("option", { name: /DOORCreak/ })).toBeInTheDocument();
+    expect(taxonomyCalls).toBe(2);
+  });
+
+  it("does not ask for the taxonomy before health reports healthy", async () => {
+    let taxonomyCalls = 0;
+    bridge(async (command) => {
+      if (command === "health") return new Promise(() => undefined);
+      taxonomyCalls += 1;
+      return { schema_version: 1, entries: taxonomyEntries };
+    });
+    const client = new EngineClient({ endpoint: IPC_ENDPOINT, fetch: ipcFetch });
+
+    render(<App client={client} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent("Checking the engine");
+    expect(taxonomyCalls).toBe(0);
+  });
+
+  it("ignores a taxonomy reply that arrives after unmount", async () => {
+    let settle: ((response: Response) => void) | undefined;
+    const fetch: FetchLike = (input) => {
+      if (new URL(input).pathname === "/health") {
+        return Promise.resolve(new Response(JSON.stringify(health)));
+      }
+      return new Promise<Response>((resolve) => {
+        settle = resolve;
+      });
+    };
+    const client = new EngineClient({ endpoint, fetch });
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined);
+
+    try {
+      const view = render(<App client={client} />);
+      await waitFor(() => {
+        expect(settle).toBeDefined();
+      });
+
+      view.unmount();
+      await act(async () => {
+        settle?.(new Response(JSON.stringify({ schema_version: 1, entries: taxonomyEntries })));
+      });
+
+      expect(consoleError).not.toHaveBeenCalled();
+    } finally {
+      consoleError.mockRestore();
+    }
+  });
+
+  it("does not apply a stale taxonomy reply after the client changes", async () => {
+    let settleFirst: ((response: Response) => void) | undefined;
+    const firstFetch: FetchLike = (input) =>
+      new URL(input).pathname === "/health"
+        ? Promise.resolve(new Response(JSON.stringify(health)))
+        : new Promise<Response>((resolve) => {
+            settleFirst = resolve;
+          });
+    const stale = [
+      { cat_id: "STALECat", category: "DOOR", subcategory: "Creak", cat_short: "STALECat" },
+    ];
+    const view = render(<App client={new EngineClient({ endpoint, fetch: firstFetch })} />);
+    await waitFor(() => {
+      expect(settleFirst).toBeDefined();
+    });
+
+    view.rerender(<App client={clientWithTaxonomy(taxonomyEntries)} />);
+    dropAndSelect("a.wav");
+    expect(await screen.findByRole("option", { name: /DOORCreak/ })).toBeInTheDocument();
+
+    await act(async () => {
+      settleFirst?.(new Response(JSON.stringify({ schema_version: 1, entries: stale })));
+    });
+
+    expect(screen.queryByRole("option", { name: /STALECat/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("Inspector taxonomy completeness", () => {
+  const truncated: TaxonomyEntry[] = Array.from({ length: TAXONOMY_LIMIT }, (_, index) => ({
+    cat_id: `CAT${String(index).padStart(3, "0")}`,
+    category: "DOORS",
+    subcategory: "Creak",
+    cat_short: `CAT${index}`,
+  }));
+
+  it("does not reject a CatID outside a truncated taxonomy", () => {
+    render(
+      <Inspector
+        row={inspectorRow("DOORCreak")}
+        taxonomy={truncated}
+        isTaxonomyComplete={false}
+        onOverride={() => undefined}
+        onClearOverride={() => undefined}
+        onFilenameChange={() => undefined}
+      />,
+    );
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("rejects a CatID outside a complete taxonomy", () => {
+    render(
+      <Inspector
+        row={inspectorRow("VEHHorn")}
+        taxonomy={taxonomyEntries}
+        isTaxonomyComplete
+        onOverride={() => undefined}
+        onClearOverride={() => undefined}
+        onFilenameChange={() => undefined}
+      />,
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      '"VEHHorn" is not a CatID in this taxonomy.',
+    );
   });
 });

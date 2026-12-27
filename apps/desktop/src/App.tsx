@@ -1,9 +1,9 @@
 /**
  * The shell: header, split body and status bar.
  *
- * The status bar is the only place the shell touches the engine, and it does so through the
- * typed client, so a contract mismatch shows up as a red status with the reason rather than
- * as a blank window.
+ * The shell touches the engine in two places, both through the typed client: the status bar
+ * probes health, and the inspector's taxonomy loads once health reports a warm engine. A
+ * contract mismatch shows up as a red status with the reason rather than as a blank window.
  */
 import { useEffect, useState } from "react";
 
@@ -22,7 +22,40 @@ import type { Health, TaxonomyEntry } from "./lib/schema.ts";
 export type EngineStatus =
   | { readonly state: "checking" }
   | { readonly state: "healthy"; readonly health: Health }
+  | {
+      readonly state: "schema_refused";
+      readonly engineVersion: number;
+      readonly clientVersion: number;
+    }
   | { readonly state: "unavailable"; readonly reason: string };
+
+/** The two wordings a schema refusal arrives with: the HTTP client's and the shell's. */
+const SCHEMA_REFUSAL =
+  /^(?:engine|ttucs serve) speaks schema_version (\d+), this client supports (\d+)$/;
+
+/**
+ * The versions a schema refusal names, or `null` when the failure is something else.
+ *
+ * The HTTP client reports a refusal as `schema` with "engine speaks ...", and the shell
+ * reports the same refusal as `schema_mismatch` with "ttucs serve speaks ..."
+ * (`crates/slate-engine/src/error.rs`). Both wordings name the two versions, so a shape
+ * mismatch, which carries no versions, is still read as something else.
+ *
+ * The parameter is an {@link EngineError} because `EngineClient.#request` wraps every cause
+ * into one, so a caller holds that type before it can reach here.
+ */
+function schemaRefusal(
+  error: EngineError,
+): { engineVersion: number; clientVersion: number } | null {
+  if (error.kind !== "schema" && error.kind !== "schema_mismatch") return null;
+  const match = SCHEMA_REFUSAL.exec(error.message);
+  if (match === null) return null;
+  const engineVersion = Number(match[1]);
+  const clientVersion = Number(match[2]);
+  // A version of 400 digits parses to Infinity, which is no version the status bar can name.
+  if (!Number.isInteger(engineVersion) || !Number.isInteger(clientVersion)) return null;
+  return { engineVersion, clientVersion };
+}
 
 /** Ask the engine for its health once, and describe the outcome. */
 export async function probeEngine(client: EngineClient): Promise<EngineStatus> {
@@ -30,9 +63,41 @@ export async function probeEngine(client: EngineClient): Promise<EngineStatus> {
     const health = await client.health();
     return { state: "healthy", health };
   } catch (error) {
-    const reason =
-      error instanceof EngineError ? `${error.kind}: ${error.message}` : String(error);
-    return { state: "unavailable", reason };
+    if (!(error instanceof EngineError)) {
+      return { state: "unavailable", reason: String(error) };
+    }
+    const refusal = schemaRefusal(error);
+    if (refusal !== null) return { state: "schema_refused", ...refusal };
+    return { state: "unavailable", reason: `${error.kind}: ${error.message}` };
+  }
+}
+
+/** How many entries one taxonomy load asks for; the contract caps `/taxonomy/search` at 100. */
+export const TAXONOMY_LIMIT = 100;
+
+/** One taxonomy load: the entries, and whether the contract's cap cut the list short. */
+export interface TaxonomyLoad {
+  /** The entries the engine returned, in taxonomy order. */
+  readonly entries: readonly TaxonomyEntry[];
+  /** Whether the reply filled the cap, so CatIDs beyond it are unknown to this client. */
+  readonly truncated: boolean;
+}
+
+/**
+ * Ask the engine for the taxonomy the inspector searches.
+ *
+ * The client's only list route is `/taxonomy/search`, so an empty query asks for the list in
+ * taxonomy order, capped at the contract's maximum. The taxonomy holds 753 CatIDs, so a reply
+ * that fills the cap is reported as truncated and the inspector must not treat the missing
+ * ones as invalid. A failed load returns no entries: the inspector searches nothing and the
+ * status bar already reports the engine's state.
+ */
+export async function loadTaxonomy(client: EngineClient): Promise<TaxonomyLoad> {
+  try {
+    const entries = await client.searchTaxonomy("", TAXONOMY_LIMIT);
+    return { entries, truncated: entries.length === TAXONOMY_LIMIT };
+  } catch {
+    return { entries: [], truncated: false };
   }
 }
 
@@ -52,6 +117,12 @@ export function statusText(status: EngineStatus): string {
       return `ttucs ${status.health.ttucs_version} · UCS ${status.health.ucs_version} · ${
         status.health.warm ? "warm" : "loading"
       }${status.health.offline ? " · offline" : ""}`;
+    case "schema_refused":
+      return (
+        `Engine speaks schema_version ${status.engineVersion}, ` +
+        `this client supports ${status.clientVersion} — ` +
+        "update Slate-To-UCS or point it at a matching ttucs."
+      );
     case "unavailable":
       return `Engine unavailable — ${status.reason}`;
   }
@@ -77,7 +148,7 @@ export function StatusBar({ status }: StatusBarProps): React.ReactElement {
 export interface AppProps {
   /** The engine client; omitted in tests that do not want a probe. */
   readonly client?: EngineClient;
-  /** The taxonomy the inspector searches; empty until the engine reports one. */
+  /** The taxonomy the inspector starts with; a load from the engine replaces it. */
   readonly taxonomy?: readonly TaxonomyEntry[];
 }
 
@@ -95,9 +166,12 @@ export function droppedRow(name: string): ReviewRow {
 }
 
 /** The application shell. */
-export function App({ client, taxonomy = [] }: AppProps): React.ReactElement {
+export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React.ReactElement {
   const route = useRoute();
   const [status, setStatus] = useState<EngineStatus>({ state: "checking" });
+  const [taxonomy, setTaxonomy] = useState<readonly TaxonomyEntry[]>(initialTaxonomy);
+  const [isTaxonomyComplete, setIsTaxonomyComplete] = useState(false);
+  const [taxonomyAttempt, setTaxonomyAttempt] = useState(0);
   const [rows, setRows] = useState<readonly ReviewRow[]>([]);
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -115,6 +189,25 @@ export function App({ client, taxonomy = [] }: AppProps): React.ReactElement {
       cancelled = true;
     };
   }, [client]);
+
+  useEffect(() => {
+    if (client === undefined || status.state !== "healthy") return;
+    let cancelled = false;
+    void loadTaxonomy(client).then((load) => {
+      if (cancelled) return;
+      if (load.entries.length > 0) {
+        setTaxonomy(load.entries);
+        setIsTaxonomyComplete(!load.truncated);
+        return;
+      }
+      // A cold sidecar can answer not_ready for a moment after /health turns warm, so one
+      // more attempt runs before the inspector settles on an empty taxonomy for the session.
+      if (taxonomyAttempt === 0) setTaxonomyAttempt(1);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [client, status.state, taxonomyAttempt]);
 
   const selected = rows.find((row) => row.id === selectedId) ?? null;
 
@@ -162,6 +255,7 @@ export function App({ client, taxonomy = [] }: AppProps): React.ReactElement {
                 <Inspector
                   row={selected}
                   taxonomy={taxonomy}
+                  isTaxonomyComplete={isTaxonomyComplete}
                   onOverride={(entry) => {
                     if (selected !== null) replaceRow(applyOverride(selected, entry));
                   }}

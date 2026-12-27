@@ -489,13 +489,29 @@ describe("ipcFetch", () => {
     expect(invoke).toHaveBeenCalledWith("taxonomy_search", { query: "window", limit: 20 });
   });
 
-  it("answers 400 when the taxonomy search has no q", async () => {
+  it("asks for the list form when the taxonomy search has an empty q", async () => {
+    const entries = [
+      { cat_id: "DOORCreak", category: "DOORS", subcategory: "Creak", cat_short: "DOORCreak" },
+    ];
+    const invoke = vi.fn(async () => ({ schema_version: 1, entries }));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/search?q=&limit=", {
+      method: "GET",
+    });
+
+    expect(invoke).toHaveBeenCalledWith("taxonomy_search", { query: "", limit: 20 });
+    await expect(response.json()).resolves.toEqual({ schema_version: 1, entries });
+  });
+
+  it("answers 400 when the taxonomy search omits q", async () => {
     const invoke = vi.fn(async () => ({}));
     bridge(invoke);
 
     const response = await ipcFetch("http://ipc.invalid/taxonomy/search", { method: "GET" });
 
     expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({ message: "the taxonomy search has no q" });
     expect(invoke).not.toHaveBeenCalled();
   });
 
@@ -508,6 +524,48 @@ describe("ipcFetch", () => {
     });
 
     expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the taxonomy limit is negative", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/search?q=window&limit=-1", {
+      method: "GET",
+    });
+
+    expect(response.status).toBe(400);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the taxonomy limit is zero", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/search?q=window&limit=0", {
+      method: "GET",
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      message: "the taxonomy limit must be an integer from 1 to 100",
+    });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("answers 400 when the taxonomy limit is over the contract maximum", async () => {
+    const invoke = vi.fn(async () => ({}));
+    bridge(invoke);
+
+    const response = await ipcFetch("http://ipc.invalid/taxonomy/search?q=window&limit=101", {
+      method: "GET",
+    });
+
+    expect(response.status).toBe(400);
+    await expect(response.json()).resolves.toEqual({
+      message: "the taxonomy limit must be an integer from 1 to 100",
+    });
     expect(invoke).not.toHaveBeenCalled();
   });
 

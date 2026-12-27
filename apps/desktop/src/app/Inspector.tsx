@@ -67,6 +67,12 @@ export interface InspectorProps {
   readonly row: ReviewRow | null;
   /** The taxonomy the override searches. */
   readonly taxonomy: readonly TaxonomyEntry[];
+  /**
+   * Whether `taxonomy` is the whole list, so a CatID outside it is genuinely unknown.
+   *
+   * Defaults to `true`: a caller that passes a short hand-written list means all of it.
+   */
+  readonly isTaxonomyComplete?: boolean;
   /** Called with the chosen entry. */
   readonly onOverride: (entry: TaxonomyEntry) => void;
   /** Called when the override is cleared. */
@@ -79,6 +85,7 @@ export interface InspectorProps {
 export function Inspector({
   row,
   taxonomy,
+  isTaxonomyComplete = true,
   onOverride,
   onClearOverride,
   onFilenameChange,
@@ -99,7 +106,8 @@ export function Inspector({
   }
 
   const filename = draft ?? row.prediction?.filename ?? "";
-  const verdict = validateFilename(filename, knownCatIds);
+  // The list route caps at 100 of 753 CatIDs, so a truncated list cannot say a CatID is unknown.
+  const verdict = validateFilename(filename, isTaxonomyComplete ? knownCatIds : undefined);
   const decision = effectiveDecision(row);
 
   return (

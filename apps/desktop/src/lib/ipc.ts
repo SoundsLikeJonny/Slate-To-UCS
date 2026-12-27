@@ -199,6 +199,9 @@ const READY_POLL_MS = 250;
 /** The limit a taxonomy search uses when the caller names none, matching the contract. */
 const DEFAULT_TAXONOMY_LIMIT = 20;
 
+/** The largest limit the contract allows on a taxonomy search. */
+const MAX_TAXONOMY_LIMIT = 100;
+
 /** Wait one poll interval. */
 function sleep(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -359,15 +362,21 @@ export const ipcFetch: FetchLike = async (input, init) => {
       throw failure(error);
     }
   }
+  // `GET /taxonomy/search?q=&limit=` is the list form the contract documents, so an empty `q`
+  // is a valid request rather than a missing one. The contract marks `q` required but never
+  // requires it to be non-empty, and the app asks for the list at startup to fill the
+  // inspector, so refusing an empty `q` here would leave the inspector with no taxonomy. An
+  // absent `q` is a different request: the contract marks the parameter required, so it is
+  // refused instead of being read as the list form.
   if (method === "GET" && url.pathname === "/taxonomy/search") {
-    const query = url.searchParams.get("q") ?? "";
-    if (query === "") {
+    const query = url.searchParams.get("q");
+    if (query === null) {
       return json({ message: "the taxonomy search has no q" }, 400);
     }
     const raw = url.searchParams.get("limit")?.trim() ?? "";
     const limit = raw === "" ? DEFAULT_TAXONOMY_LIMIT : Number(raw);
-    if (!Number.isInteger(limit) || limit < 0) {
-      return json({ message: "the taxonomy limit is not a non-negative integer" }, 400);
+    if (!Number.isInteger(limit) || limit < 1 || limit > MAX_TAXONOMY_LIMIT) {
+      return json({ message: "the taxonomy limit must be an integer from 1 to 100" }, 400);
     }
     try {
       const reply = await bridge.invoke("taxonomy_search", { query, limit });
