@@ -1,9 +1,10 @@
 /**
  * The shell: header, split body and status bar.
  *
- * The shell touches the engine in two places, both through the typed client: the status bar
- * probes health, and the inspector's taxonomy loads once health reports a warm engine. A
- * contract mismatch shows up as a red status with the reason rather than as a blank window.
+ * The shell touches the engine in three places, all through the typed client: the status bar
+ * probes health, the inspector's taxonomy loads once health reports a warm engine, and the
+ * queue's scan control picks a folder, scans it and probes every file it found. A contract
+ * mismatch shows up as a red status with the reason rather than as a blank window.
  */
 import { useEffect, useState } from "react";
 
@@ -11,11 +12,18 @@ import { ErrorBoundary } from "./app/ErrorBoundary.tsx";
 import { AboutPanel } from "./app/About.tsx";
 import { ExportPanel } from "./app/ExportPanel.tsx";
 import { Inspector } from "./app/Inspector.tsx";
-import { QueuePanel } from "./app/Queue.tsx";
+import { IDLE_SCAN, QueuePanel, type ScanState } from "./app/Queue.tsx";
 import { SplitPane } from "./app/layout.tsx";
 import { ROUTES, routeHref, routeLabel, useRoute } from "./app/router.tsx";
 import { EngineClient, EngineError } from "./lib/engine.ts";
-import { applyOverride, clearOverride, type QueueFilter, type ReviewRow } from "./lib/queue.ts";
+import {
+  applyOverride,
+  clearOverride,
+  rowsFromScan,
+  withProbeDuration,
+  type QueueFilter,
+  type ReviewRow,
+} from "./lib/queue.ts";
 import type { Health, TaxonomyEntry } from "./lib/schema.ts";
 
 /** What the status bar knows about the engine. */
@@ -68,8 +76,13 @@ export async function probeEngine(client: EngineClient): Promise<EngineStatus> {
     }
     const refusal = schemaRefusal(error);
     if (refusal !== null) return { state: "schema_refused", ...refusal };
-    return { state: "unavailable", reason: `${error.kind}: ${error.message}` };
+    return { state: "unavailable", reason: engineFailureText(error) };
   }
+}
+
+/** The text a failed engine call shows: its kind and message, or the raw failure. */
+export function engineFailureText(error: unknown): string {
+  return error instanceof EngineError ? `${error.kind}: ${error.message}` : String(error);
 }
 
 /** How many entries one taxonomy load asks for; the contract caps `/taxonomy/search` at 100. */
@@ -162,6 +175,7 @@ export function droppedRow(name: string): ReviewRow {
     override: null,
     status: "pending",
     error: null,
+    durationSeconds: null,
   };
 }
 
@@ -175,6 +189,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
   const [rows, setRows] = useState<readonly ReviewRow[]>([]);
   const [filter, setFilter] = useState<QueueFilter>("all");
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [scan, setScan] = useState<ScanState>(IDLE_SCAN);
 
   useEffect(() => {
     if (client === undefined) {
@@ -216,6 +231,44 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
     setRows((current) => current.map((row) => (row.id === next.id ? next : row)));
   }
 
+  /**
+   * Pick a folder, scan it, and probe every file the scan found.
+   *
+   * A cancelled picker is not a failure: it leaves the queue and the scan state alone. A
+   * probe that fails leaves its row without a duration rather than failing the scan, because
+   * a header the decoder cannot read is one row's problem, not the folder's.
+   */
+  async function handleScan(): Promise<void> {
+    const engine = client;
+    if (engine === undefined) return;
+    setScan((current) => ({ ...current, isScanning: true, error: null }));
+    try {
+      const root = await engine.pickFolder();
+      if (root === null) return;
+      const reply = await engine.scanFolder(root, { recursive: scan.isRecursive });
+      const probed = await Promise.all(
+        rowsFromScan(reply).map(async (row) => {
+          try {
+            return withProbeDuration(row, await engine.probeFile(row.id));
+          } catch {
+            return row;
+          }
+        }),
+      );
+      setRows(probed);
+      setScan((current) => ({
+        ...current,
+        skipped: reply.skipped.length,
+        unreadable: reply.unreadable.length,
+        isEmpty: reply.files.length === 0,
+      }));
+    } catch (error) {
+      setScan((current) => ({ ...current, error: engineFailureText(error), isEmpty: false }));
+    } finally {
+      setScan((current) => ({ ...current, isScanning: false }));
+    }
+  }
+
   return (
     <ErrorBoundary>
       <div className="app">
@@ -244,6 +297,11 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
                     selectedId={selectedId}
                     onFilterChange={setFilter}
                     onSelect={setSelectedId}
+                    scan={scan}
+                    onScan={() => void handleScan()}
+                    onRecursiveChange={(recursive) => {
+                      setScan((current) => ({ ...current, isRecursive: recursive }));
+                    }}
                     onDropFiles={(names) => {
                       setRows((current) => [...current, ...names.map(droppedRow)]);
                     }}
