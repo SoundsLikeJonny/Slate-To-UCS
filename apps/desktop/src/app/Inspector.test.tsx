@@ -32,6 +32,7 @@ function row(overrides: Partial<ReviewRow> = {}): ReviewRow {
     override: null,
     status: "ready",
     error: null,
+    durationSeconds: null,
     ...overrides,
   };
 }

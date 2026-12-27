@@ -26,8 +26,8 @@ export interface ReviewRow {
   readonly status: RowStatus;
   /** Why the row failed, when `status` is `failed`. */
   readonly error: string | null;
-  /** The probed length in seconds, or `null` when it is not known; absent before a probe. */
-  readonly durationSeconds?: number | null;
+  /** The probed length in seconds, or `null` when the probe did not report one. */
+  readonly durationSeconds: number | null;
 }
 
 /**

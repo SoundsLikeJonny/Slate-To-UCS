@@ -1,5 +1,5 @@
 /**
- * The queue: a drop zone, the filter chips and the virtualised row table.
+ * The queue: the scan control, a drop zone, the filter chips and the virtualised row table.
  *
  * The table renders only the rows inside the scroll window plus a small overscan, so a
  * 200-file drop stays responsive. {@link visibleRange} is a pure function so the windowing
@@ -87,6 +87,52 @@ export function confidencePercent(row: ReviewRow): string {
   return `${Math.round(effectiveConfidence(row) * 100)}%`;
 }
 
+/** The duration cell text, or an em dash when the probe did not report a length. */
+export function durationLabel(seconds: number | null): string {
+  return seconds === null ? "—" : `${seconds.toFixed(1)}s`;
+}
+
+/**
+ * The placeholder for an empty table.
+ *
+ * A filter that matches nothing and a folder that holds no audio are different answers to
+ * the same empty table, so the wording names which one happened.
+ */
+export function emptyText(rowCount: number, isEmptyScan: boolean): string {
+  if (rowCount > 0) {
+    return "No rows match this filter.";
+  }
+  return isEmptyScan
+    ? "That folder has no audio files."
+    : "No recordings yet. Drop files or scan a folder.";
+}
+
+/** What the scan control shows while a scan runs and after one finishes. */
+export interface ScanState {
+  /** Whether a pick or a scan is in flight. */
+  readonly isScanning: boolean;
+  /** Whether the next scan descends into subfolders. */
+  readonly isRecursive: boolean;
+  /** The engine failure the last scan hit, or `null`. */
+  readonly error: string | null;
+  /** How many paths the last scan skipped. */
+  readonly skipped: number;
+  /** How many directories the last scan could not list. */
+  readonly unreadable: number;
+  /** Whether the last scan found a folder with no audio in it. */
+  readonly isEmpty: boolean;
+}
+
+/** The scan control before anything has been scanned. */
+export const IDLE_SCAN: ScanState = {
+  isScanning: false,
+  isRecursive: true,
+  error: null,
+  skipped: 0,
+  unreadable: 0,
+  isEmpty: false,
+};
+
 /** Props for {@link QueuePanel}. */
 export interface QueuePanelProps {
   /** Every row, in queue order. */
@@ -101,6 +147,12 @@ export interface QueuePanelProps {
   readonly onSelect: (id: string) => void;
   /** Called with the file names dropped onto the zone. */
   readonly onDropFiles: (names: readonly string[]) => void;
+  /** The scan control's state. */
+  readonly scan: ScanState;
+  /** Called when the scan button is pressed. */
+  readonly onScan: () => void;
+  /** Called when the recursive toggle changes. */
+  readonly onRecursiveChange: (recursive: boolean) => void;
   /** The height of the scroll viewport in pixels. */
   readonly viewportHeight?: number;
 }
@@ -113,6 +165,9 @@ export function QueuePanel({
   onFilterChange,
   onSelect,
   onDropFiles,
+  scan,
+  onScan,
+  onRecursiveChange,
   viewportHeight = 480,
 }: QueuePanelProps): React.ReactElement {
   const [scrollTop, setScrollTop] = useState(0);
@@ -126,6 +181,29 @@ export function QueuePanel({
 
   return (
     <section className="queue" aria-label="Queue">
+      <div className="queue__scan" role="group" aria-label="Scan" aria-busy={scan.isScanning}>
+        <button type="button" onClick={onScan} disabled={scan.isScanning}>
+          {scan.isScanning ? "Scanning..." : "Scan folder"}
+        </button>
+        <label>
+          <input
+            type="checkbox"
+            checked={scan.isRecursive}
+            onChange={(event) => onRecursiveChange(event.target.checked)}
+          />
+          Include subfolders
+        </label>
+        {scan.skipped > 0 || scan.unreadable > 0 ? (
+          <p className="queue__scan-counts">
+            {scan.skipped} skipped · {scan.unreadable} unreadable
+          </p>
+        ) : null}
+      </div>
+      {scan.error !== null ? (
+        <p className="queue__scan-error" role="alert">
+          {scan.error}
+        </p>
+      ) : null}
       <div
         className={`queue__drop${dragging ? " queue__drop--active" : ""}`}
         data-testid="drop-zone"
@@ -181,13 +259,16 @@ export function QueuePanel({
               >
                 <span className="row__name">{row.fileName}</span>
                 <span className="row__cat">{effectiveCatId(row) ?? "—"}</span>
+                <span className="row__duration">{durationLabel(row.durationSeconds)}</span>
                 <span className={`row__badge row__badge--${decisionLabel(row)}`}>{decisionLabel(row)}</span>
                 <span className="row__confidence">{confidencePercent(row)}</span>
               </button>
             ))}
           </div>
         </div>
-        {visible.length === 0 ? <p className="placeholder">No rows match this filter.</p> : null}
+        {visible.length === 0 ? (
+          <p className="placeholder">{emptyText(rows.length, scan.isEmpty)}</p>
+        ) : null}
       </div>
     </section>
   );
