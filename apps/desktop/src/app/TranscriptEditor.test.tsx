@@ -1,11 +1,15 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi, type Mock } from "vitest";
 
 import { TranscriptEditor } from "./TranscriptEditor.tsx";
 import type { ReviewRow } from "../lib/queue.ts";
 import type { PredictClient } from "../lib/repredict.ts";
 import type { Prediction } from "../lib/schema.ts";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 function prediction(catId: string): Prediction {
   return {
@@ -62,6 +66,25 @@ function flakyClient(): PredictClient & { readonly calls: string[][] } {
   };
 }
 
+/**
+ * Apply the updater from the last `onRowChange` call to `current`.
+ *
+ * The editor hands the table an updater rather than a finished row, so a reply that lands
+ * after the user changed the same row cannot write back a stale snapshot. This helper is
+ * the table's side of that contract.
+ */
+function appliedRow(onRowChange: Mock, current: ReviewRow): ReviewRow {
+  const call = onRowChange.mock.calls.at(-1) as
+    | [string, (row: ReviewRow) => ReviewRow]
+    | undefined;
+  if (call === undefined) {
+    throw new Error("onRowChange was not called");
+  }
+  const [id, update] = call;
+  expect(id).toBe(current.id);
+  return update(current);
+}
+
 describe("TranscriptEditor", () => {
   it("renders the transcript in an editable textarea", () => {
     render(<TranscriptEditor row={row()} predict={stubClient()} onRowChange={vi.fn()} />);
@@ -105,14 +128,12 @@ describe("TranscriptEditor", () => {
     expect(client.calls).toHaveLength(1);
     expect(client.calls[0]).toEqual(["door creak loud"]);
     expect(onRowChange).toHaveBeenCalledOnce();
-    expect(onRowChange).toHaveBeenCalledWith(
-      expect.objectContaining({
-        transcript: "door creak loud",
-        status: "ready",
-        error: null,
-        prediction: expect.objectContaining({ cat_id: "NEW15" }),
-      }),
-    );
+    expect(appliedRow(onRowChange, row())).toMatchObject({
+      transcript: "door creak loud",
+      status: "ready",
+      error: null,
+      prediction: { cat_id: "NEW15" },
+    });
   });
 
   it("saves on Ctrl+Enter", async () => {
@@ -197,9 +218,10 @@ describe("TranscriptEditor", () => {
 
     expect(client.calls).toHaveLength(2);
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
-    expect(onRowChange).toHaveBeenCalledWith(
-      expect.objectContaining({ transcript: "door creak loud", status: "ready" }),
-    );
+    expect(appliedRow(onRowChange, row())).toMatchObject({
+      transcript: "door creak loud",
+      status: "ready",
+    });
   });
 
   it("reports a missing engine without issuing a request", async () => {
@@ -287,9 +309,7 @@ describe("TranscriptEditor", () => {
 
     expect(calls).toHaveLength(1);
     expect(editor).toHaveValue("door creak louder");
-    expect(onRowChange).toHaveBeenCalledWith(
-      expect.objectContaining({ transcript: "door creak loud" }),
-    );
+    expect(appliedRow(onRowChange, row())).toMatchObject({ transcript: "door creak loud" });
   });
 
   it("does not apply a save that Escape reverted", async () => {
@@ -315,6 +335,42 @@ describe("TranscriptEditor", () => {
 
     expect(onRowChange).not.toHaveBeenCalled();
     expect(editor).toHaveValue("door creak");
+  });
+
+  it("saves again after Escape abandons an in-flight save", async () => {
+    const user = userEvent.setup();
+    const calls: string[][] = [];
+    const releases: Array<(value: Prediction[]) => void> = [];
+    const client: PredictClient = {
+      predict: (texts: readonly string[]) => {
+        calls.push([...texts]);
+        return new Promise<Prediction[]>((resolve) => {
+          releases.push(resolve);
+        });
+      },
+    };
+    render(<TranscriptEditor row={row()} predict={client} onRowChange={vi.fn()} />);
+
+    const editor = screen.getByRole("textbox", { name: "Transcript" });
+    await user.type(editor, " loud");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Escape}");
+
+    expect(screen.getByRole("button", { name: "Save transcript" })).toBeEnabled();
+
+    await user.clear(editor);
+    await user.type(editor, "door creak louder");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+
+    expect(calls).toHaveLength(2);
+    expect(calls[1]).toEqual(["door creak louder"]);
+
+    await act(async () => {
+      releases[0]?.([prediction("OLD")]);
+    });
+    await act(async () => {
+      releases[1]?.([prediction("NEW")]);
+    });
   });
 
   it("clears the error when Escape reverts the draft", async () => {

@@ -170,8 +170,8 @@ export interface InspectorProps {
   readonly isTaxonomyComplete?: boolean;
   /** The engine client the transcript editor re-predicts through, or `null` with no engine. */
   readonly predict: PredictClient | null;
-  /** Called with the row once a transcript save has re-predicted it. */
-  readonly onRowChange: (row: ReviewRow) => void;
+  /** Apply an update to the row with this id, reading the row as the table holds it now. */
+  readonly onRowChange: (id: string, update: (row: ReviewRow) => ReviewRow) => void;
   /** Called with the chosen entry. */
   readonly onOverride: (entry: TaxonomyEntry) => void;
   /** Called when the override is cleared. */

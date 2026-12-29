@@ -1,5 +1,5 @@
 import { renderHook } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   BINDINGS,
@@ -11,6 +11,10 @@ import {
   useBinding,
   type Action,
 } from "./keyboard.ts";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
 
 /** Every action the union declares, so a missing binding is a test failure. */
 const ALL_ACTIONS: readonly Action[] = [
@@ -268,6 +272,7 @@ describe("useBinding", () => {
   });
 
   it("calls the latest handler without resubscribing", () => {
+    const add = vi.spyOn(document, "addEventListener");
     const first = vi.fn();
     const second = vi.fn();
     const { rerender } = renderHook(({ handler }) => useBinding("edit", handler), {
@@ -277,6 +282,8 @@ describe("useBinding", () => {
     rerender({ handler: second });
     press("e");
 
+    const added = add.mock.calls.filter((call) => call[0] === "keydown");
+    expect(added).toHaveLength(1);
     expect(first).not.toHaveBeenCalled();
     expect(second).toHaveBeenCalledOnce();
   });

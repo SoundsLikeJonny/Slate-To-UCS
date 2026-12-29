@@ -1,4 +1,6 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { useState } from "react";
+
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi, type Mock } from "vitest";
 
@@ -11,7 +13,7 @@ import {
   slateFields,
   type InspectorProps,
 } from "./Inspector.tsx";
-import type { ReviewRow } from "../lib/queue.ts";
+import { applyOverride, type ReviewRow } from "../lib/queue.ts";
 import type { PredictClient } from "../lib/repredict.ts";
 import {
   SlateFieldsSchema,
@@ -91,6 +93,38 @@ const SLATE: SlateFields = {
   unparsed: ["extra"],
 };
 
+/** The label the inspector shows for a schema key: `mic_types` becomes `Mic types`. */
+function labelFor(key: string): string {
+  const words = key.split("_").join(" ");
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+/**
+ * The slate fields in the order the inspector reads them.
+ *
+ * Spelled out rather than derived, because the order is a reading order and not the schema's
+ * declaration order. A swap of two fields must fail, so the list is compared in order.
+ */
+const SLATE_FIELD_ORDER: readonly string[] = [
+  "description",
+  "project",
+  "location",
+  "scene",
+  "take",
+  "slate",
+  "perspective",
+  "microphones",
+  "mic_types",
+  "mic_setup",
+  "recorder",
+  "sample_rate",
+  "bit_depth",
+  "date",
+  "creator",
+  "notes",
+  "unparsed",
+];
+
 /** Render the inspector with the props every test needs, and return the row-change spy. */
 function renderInspector(overrides: Partial<InspectorProps> = {}): { onRowChange: Mock } {
   const onRowChange = vi.fn();
@@ -107,6 +141,39 @@ function renderInspector(overrides: Partial<InspectorProps> = {}): { onRowChange
     />,
   );
   return { onRowChange };
+}
+
+/** Props for {@link StatefulInspector}. */
+interface StatefulInspectorProps {
+  /** The row the table starts from. */
+  readonly initial: ReviewRow;
+  /** The engine client the transcript editor re-predicts through. */
+  readonly predict: PredictClient;
+}
+
+/**
+ * An inspector over a row the table holds, updated the way `App` updates it.
+ *
+ * `onRowChange` applies the editor's updater to the row as the table holds it now, so a
+ * reply that lands after an override click keeps the override.
+ */
+function StatefulInspector({ initial, predict }: StatefulInspectorProps): React.ReactElement {
+  const [held, setHeld] = useState(initial);
+  return (
+    <Inspector
+      row={held}
+      taxonomy={TAXONOMY}
+      predict={predict}
+      onRowChange={(id, update) => {
+        setHeld((current) => (current.id === id ? update(current) : current));
+      }}
+      onOverride={(chosen) => {
+        setHeld((current) => applyOverride(current, chosen));
+      }}
+      onClearOverride={() => undefined}
+      onFilenameChange={() => undefined}
+    />
+  );
 }
 
 /** The value the slate block shows for a field. */
@@ -176,12 +243,17 @@ describe("searchTaxonomy", () => {
 });
 
 describe("slateFields", () => {
-  it("lists one field per schema key except the raw text", () => {
+  it("lists the schema fields in reading order", () => {
+    expect(slateFields(SLATE).map((field) => field.label)).toEqual(
+      SLATE_FIELD_ORDER.map(labelFor),
+    );
+  });
+
+  it("covers every schema key except the raw text", () => {
     const keys = Object.keys(SlateFieldsSchema.shape).filter((key) => key !== "raw_text");
+    const labels = slateFields(SLATE).map((field) => field.label);
 
-    const labels = slateFields(SLATE).map((field) => field.label.toLowerCase());
-
-    expect([...labels].sort()).toEqual(keys.map((key) => key.split("_").join(" ")).sort());
+    expect([...labels].sort()).toEqual(keys.map(labelFor).sort());
   });
 
   it("does not show the raw text, which the transcript editor already shows", () => {
@@ -323,6 +395,31 @@ describe("Inspector", () => {
     expect(calls).toHaveLength(1);
     expect(calls[0]).toEqual(["door creak loud"]);
     expect(onRowChange).toHaveBeenCalledOnce();
+  });
+
+  it("keeps an override clicked while a save is in flight", async () => {
+    const user = userEvent.setup();
+    let release: (value: Prediction[]) => void = () => undefined;
+    const predict: PredictClient = {
+      predict: () =>
+        new Promise<Prediction[]>((resolve) => {
+          release = resolve;
+        }),
+    };
+    render(<StatefulInspector initial={row()} predict={predict} />);
+
+    await user.type(screen.getByRole("textbox", { name: "Transcript" }), " loud");
+    await user.click(screen.getByRole("button", { name: "Save transcript" }));
+    fireEvent.mouseDown(screen.getByRole("option", { name: /VEHHorn/ }));
+
+    expect(screen.getByText("Current CatID: VEHHorn")).toBeInTheDocument();
+
+    await act(async () => {
+      release([prediction()]);
+    });
+
+    expect(screen.getByText("Current CatID: VEHHorn")).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Transcript" })).toHaveValue("door creak loud");
   });
 
   it("reports an invalid file name", () => {

@@ -25,8 +25,14 @@ export interface TranscriptEditorProps {
   readonly row: ReviewRow;
   /** The engine client, or `null` when the app has no endpoint to call. */
   readonly predict: PredictClient | null;
-  /** Called with the row once a save has re-predicted it. */
-  readonly onRowChange: (row: ReviewRow) => void;
+  /**
+   * Apply an update to the row with this id, reading the row as the table holds it now.
+   *
+   * The editor passes an updater rather than a finished row, so a reply that lands after the
+   * user changed the same row — an override clicked while the save was in flight — cannot
+   * write back a snapshot taken before the request.
+   */
+  readonly onRowChange: (id: string, update: (row: ReviewRow) => ReviewRow) => void;
 }
 
 /** The transcript editor pane. */
@@ -80,7 +86,10 @@ export function TranscriptEditor({
       if (saveToken.current !== token) {
         return;
       }
-      onRowChange(applyPrediction(edited, predictionFor(result.predictions, row.id)));
+      const prediction = predictionFor(result.predictions, row.id);
+      onRowChange(row.id, (current) =>
+        applyPrediction({ ...current, transcript: text }, prediction),
+      );
       setDraft((current) => (current === text ? null : current));
     } catch (failure) {
       if (saveToken.current !== token) {
@@ -88,7 +97,9 @@ export function TranscriptEditor({
       }
       setError(failureText(failure));
     } finally {
-      setIsSaving(false);
+      if (saveToken.current === token) {
+        setIsSaving(false);
+      }
     }
   }
 
@@ -113,6 +124,9 @@ export function TranscriptEditor({
             saveToken.current += 1;
             setDraft(null);
             setError(null);
+            // The request is not aborted; the token discards its reply. Clearing the flag
+            // here re-enables Save for retyped text instead of waiting for that reply.
+            setIsSaving(false);
             event.currentTarget.blur();
             return;
           }

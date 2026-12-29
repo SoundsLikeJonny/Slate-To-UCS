@@ -256,9 +256,20 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
     setRows(next);
   }
 
+  /**
+   * Apply an update to one row, reading the row as the table holds it now.
+   *
+   * A reply that lands after the user changed the same row — an override clicked while a
+   * transcript save was in flight — must not write back a snapshot taken before the request,
+   * so the update reads `rowsRef.current` and not a row captured by the caller.
+   */
+  function updateRow(id: string, update: (row: ReviewRow) => ReviewRow): void {
+    writeRows(rowsRef.current.map((row) => (row.id === id ? update(row) : row)));
+  }
+
   /** Replace one row, leaving the rest of the queue untouched. */
   function replaceRow(next: ReviewRow): void {
-    writeRows(rowsRef.current.map((row) => (row.id === next.id ? next : row)));
+    updateRow(next.id, () => next);
   }
 
   /**
@@ -429,12 +440,14 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
                   taxonomy={taxonomy}
                   isTaxonomyComplete={isTaxonomyComplete}
                   predict={client ?? null}
-                  onRowChange={replaceRow}
+                  onRowChange={updateRow}
                   onOverride={(entry) => {
-                    if (selected !== null) replaceRow(applyOverride(selected, entry));
+                    if (selected !== null) {
+                      updateRow(selected.id, (row) => applyOverride(row, entry));
+                    }
                   }}
                   onClearOverride={() => {
-                    if (selected !== null) replaceRow(clearOverride(selected));
+                    if (selected !== null) updateRow(selected.id, clearOverride);
                   }}
                   onFilenameChange={() => undefined}
                 />
