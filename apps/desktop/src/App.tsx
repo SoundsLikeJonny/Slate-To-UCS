@@ -23,6 +23,7 @@ import {
 } from "./app/Queue.tsx";
 import { SplitPane } from "./app/layout.tsx";
 import { ROUTES, routeHref, routeLabel, useRoute } from "./app/router.tsx";
+import { SettingsPanel } from "./app/SettingsPanel.tsx";
 import { EngineClient, EngineError } from "./lib/engine.ts";
 import {
   applyOverride,
@@ -37,6 +38,8 @@ import {
   type ReviewRow,
 } from "./lib/queue.ts";
 import type { Health, TaxonomyEntry } from "./lib/schema.ts";
+import type { Settings } from "./lib/settings.ts";
+import { loadSettings, predictOptions } from "./lib/settings-store.ts";
 
 /** What the status bar knows about the engine. */
 export type EngineStatus =
@@ -205,6 +208,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
   const [scan, setScan] = useState<ScanState>(IDLE_SCAN);
   const [transcription, setTranscription] = useState<TranscriptionState>(IDLE_TRANSCRIPTION);
   const [isPredicting, setIsPredicting] = useState(false);
+  const [settings, setSettings] = useState<Settings>(() => loadSettings().settings);
   const cancelRef = useRef(false);
   // The table's latest rows, kept beside the state: a run's working copy goes stale the
   // moment another run writes to the table, so every merge reads the mirror instead.
@@ -369,7 +373,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
     let current = queue;
     setIsPredicting(true);
     await predictQueue(queue, {
-      predict: (texts) => engine.predict(texts),
+      predict: (texts) => engine.predict(texts, predictOptions(settings)),
       onRow: (row) => {
         current = mirrorRow(current, row);
       },
@@ -459,11 +463,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
               reason={status.state === "unavailable" ? status.reason : undefined}
             />
           ) : (
-            <section aria-label="Settings" style={{ padding: "var(--space-4)" }}>
-              <p className="placeholder">
-                Model, thresholds and default IDs are read from the engine in a later week.
-              </p>
-            </section>
+            <SettingsPanel onSettingsChange={setSettings} />
           )}
         </div>
         <StatusBar status={status} />
