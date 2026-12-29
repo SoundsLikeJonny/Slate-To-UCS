@@ -28,16 +28,18 @@ function row(overrides: Partial<ReviewRow> = {}): ReviewRow {
     id: "/tmp/a.wav",
     fileName: "a.wav",
     transcript: "door creak",
+    slate: null,
     prediction: prediction(),
     override: null,
     status: "ready",
     error: null,
+    durationSeconds: null,
     ...overrides,
   };
 }
 
 function entry(catId: string, category = "DOORS", subcategory = "Creak"): TaxonomyEntry {
-  return { cat_id: catId, category, subcategory, cat_short: catId, category_full: category };
+  return { cat_id: catId, category, subcategory, cat_short: catId };
 }
 
 const TAXONOMY: TaxonomyEntry[] = [

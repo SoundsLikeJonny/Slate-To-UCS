@@ -6,20 +6,27 @@
  * becomes an {@link EngineError} with a `kind` the UI can branch on and a message it can
  * show verbatim.
  */
-import type { ZodType } from "zod";
+import { z, type ZodType } from "zod";
 
 import {
   HealthSchema,
   ParseResponseSchema,
+  PickReplySchema,
   PredictResponseSchema,
+  ProbeReplySchema,
+  ScanReplySchema,
   ShutdownResponseSchema,
   TaxonomyEntryResponseSchema,
   TaxonomySearchResponseSchema,
+  TranscriptSchema,
   isSupportedSchemaVersion,
   type Health,
   type Prediction,
+  type ProbeReply,
+  type ScanReply,
   type SlateFields,
   type TaxonomyEntry,
+  type Transcript,
 } from "./schema.ts";
 
 /** Where the engine listens and the token to present. */
@@ -36,12 +43,25 @@ export type FetchLike = (input: string, init?: RequestInit) => Promise<Response>
 /** Why a request failed, in the terms the UI branches on. */
 export type EngineErrorKind =
   | "transport"
+  | "not_installed"
+  | "startup_timeout"
+  | "warm_timeout"
+  | "unhealthy"
   | "unauthorised"
+  | "schema_mismatch"
+  | "request_too_large"
+  | "endpoint_file"
+  | "malformed"
   | "too_large"
   | "bad_request"
   | "not_found"
   | "schema"
-  | "status";
+  | "status"
+  | "audio"
+  | "probe_unsupported"
+  | "cancelled"
+  | "internal"
+  | "not_ready";
 
 /** A failed engine call. */
 export class EngineError extends Error {
@@ -82,6 +102,9 @@ function kindForStatus(status: number): EngineErrorKind {
   }
 }
 
+/** The `POST /transcribe/cancel` reply: whether a run was in flight. */
+const TranscribeCancelReplySchema = z.object({ cancelled: z.boolean() });
+
 /** A client bound to one endpoint. */
 export class EngineClient {
   readonly #endpoint: Endpoint;
@@ -119,6 +142,22 @@ export class EngineClient {
     return response.slates;
   }
 
+  /** `POST /transcribe`: the transcript for one audio file. */
+  async transcribe(path: string): Promise<Transcript> {
+    return this.#request("POST", "/transcribe", TranscriptSchema, { path });
+  }
+
+  /** `POST /transcribe/cancel`: whether a run was in flight for `path`. */
+  async cancelTranscribe(path: string): Promise<boolean> {
+    const response = await this.#request(
+      "POST",
+      "/transcribe/cancel",
+      TranscribeCancelReplySchema,
+      { path },
+    );
+    return response.cancelled;
+  }
+
   /** `GET /taxonomy/search`. */
   async searchTaxonomy(query: string, limit?: number): Promise<TaxonomyEntry[]> {
     const parameters = new URLSearchParams({ q: query });
@@ -139,6 +178,29 @@ export class EngineClient {
       TaxonomyEntryResponseSchema,
     );
     return response.entry;
+  }
+
+  /**
+   * `POST /scan`: the audio files under a folder, with what the scan skipped.
+   *
+   * `recursive` defaults to `true`, matching the IPC route.
+   */
+  async scanFolder(root: string, options: { recursive?: boolean } = {}): Promise<ScanReply> {
+    return this.#request("POST", "/scan", ScanReplySchema, {
+      root,
+      recursive: options.recursive ?? true,
+    });
+  }
+
+  /** `POST /probe`: the stream parameters a file header reports. */
+  async probeFile(path: string): Promise<ProbeReply> {
+    return this.#request("POST", "/probe", ProbeReplySchema, { path });
+  }
+
+  /** `POST /pick/folder`: the chosen folder, or `null` when the dialog was cancelled. */
+  async pickFolder(): Promise<string | null> {
+    const response = await this.#request("POST", "/pick/folder", PickReplySchema, {});
+    return response.path;
   }
 
   /** `POST /shutdown`. */
@@ -166,6 +228,7 @@ export class EngineClient {
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       });
     } catch (cause) {
+      if (cause instanceof EngineError) throw cause;
       throw new EngineError(
         "transport",
         `could not reach the engine at ${this.#endpoint.baseUrl}: ${String(cause)}`,

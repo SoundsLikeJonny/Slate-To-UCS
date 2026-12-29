@@ -27,6 +27,25 @@ const prediction = {
   filename: "DOORCreak_Door Creak_NONE_NONE",
 };
 
+const scan = {
+  root: "/slates",
+  files: [{ path: "/slates/a.wav", name: "a.wav" }],
+  skipped: [{ path: "/slates/notes.txt", reason: "not_audio" }],
+  unreadable: [{ path: "/slates/locked", message: "permission denied" }],
+};
+
+const probe = {
+  path: "/slates/a.wav",
+  source: {
+    format: "WAV",
+    sample_rate: 48000,
+    channels: 2,
+    layout: "stereo",
+    bits_per_sample: 24,
+    duration_seconds: 12.5,
+  },
+};
+
 /** A fetch stub that records calls and answers with one JSON body. */
 function stub(body: unknown, status = 200): { fetch: FetchLike; calls: Array<[string, RequestInit | undefined]> } {
   const calls: Array<[string, RequestInit | undefined]> = [];
@@ -108,13 +127,14 @@ describe("EngineClient.parse and taxonomy", () => {
   it("returns the slates from /parse", async () => {
     const { fetch } = stub({
       schema_version: 1,
-      slates: [{ description: "door creak", fx_name: "Door Creak", keywords: ["Door"] }],
+      slates: [{ raw_text: "door creak", description: "door creak", take: "2" }],
     });
     const client = new EngineClient({ endpoint, fetch });
 
     const slates = await client.parse(["door creak"]);
 
-    expect(slates[0]?.fx_name).toBe("Door Creak");
+    expect(slates[0]?.raw_text).toBe("door creak");
+    expect(slates[0]?.take).toBe("2");
   });
 
   it("encodes the search query and limit", async () => {
@@ -143,7 +163,7 @@ describe("EngineClient.parse and taxonomy", () => {
         category: "DOOR",
         subcategory: "Creak",
         cat_short: "DOORCreak",
-        category_full: "Doors",
+        explanation: "A door creak",
       },
     });
     const client = new EngineClient({ endpoint, fetch });
@@ -152,6 +172,86 @@ describe("EngineClient.parse and taxonomy", () => {
 
     expect(entry.cat_id).toBe("DOORCreak");
     expect(calls[0]?.[0]).toBe("http://127.0.0.1:8731/taxonomy/DOOR%20Creak");
+  });
+});
+
+describe("EngineClient.scanFolder", () => {
+  it("posts the root, defaults recursive to true and returns the reply", async () => {
+    const { fetch, calls } = stub(scan);
+
+    const reply = await new EngineClient({ endpoint, fetch }).scanFolder("/slates");
+
+    expect(calls[0]?.[0]).toBe("http://127.0.0.1:8731/scan");
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ root: "/slates", recursive: true });
+    expect(reply.files[0]?.name).toBe("a.wav");
+    expect(reply.skipped[0]?.reason).toBe("not_audio");
+    expect(reply.unreadable[0]?.message).toBe("permission denied");
+  });
+
+  it("sends recursive false when the caller asks for the top level only", async () => {
+    const { fetch, calls } = stub(scan);
+
+    await new EngineClient({ endpoint, fetch }).scanFolder("/slates", { recursive: false });
+
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ root: "/slates", recursive: false });
+  });
+
+  it("rejects a reply that does not match the contract and names the field", async () => {
+    const { fetch } = stub({ ...scan, files: [{ path: 1, name: "a.wav" }] });
+
+    const error = (await new EngineClient({ endpoint, fetch })
+      .scanFolder("/slates")
+      .catch((caught: unknown) => caught)) as EngineError;
+
+    expect(error.kind).toBe("schema");
+    expect(error.message).toContain("files.0.path");
+  });
+});
+
+describe("EngineClient.probeFile", () => {
+  it("posts the path and returns the stream parameters", async () => {
+    const { fetch, calls } = stub(probe);
+
+    const reply = await new EngineClient({ endpoint, fetch }).probeFile("/slates/a.wav");
+
+    expect(calls[0]?.[0]).toBe("http://127.0.0.1:8731/probe");
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ path: "/slates/a.wav" });
+    expect(reply.source.duration_seconds).toBe(12.5);
+  });
+
+  it("rejects a reply without a source and names the field", async () => {
+    const { fetch } = stub({ path: "/slates/a.wav" });
+
+    const error = (await new EngineClient({ endpoint, fetch })
+      .probeFile("/slates/a.wav")
+      .catch((caught: unknown) => caught)) as EngineError;
+
+    expect(error.kind).toBe("schema");
+    expect(error.message).toContain("source");
+  });
+});
+
+describe("EngineClient.pickFolder", () => {
+  it("posts to /pick/folder and returns the chosen folder", async () => {
+    const { fetch, calls } = stub({ path: "/slates" });
+
+    await expect(new EngineClient({ endpoint, fetch }).pickFolder()).resolves.toBe("/slates");
+    expect(calls[0]?.[0]).toBe("http://127.0.0.1:8731/pick/folder");
+    expect(calls[0]?.[1]?.method).toBe("POST");
+  });
+
+  it("returns null when the dialog was cancelled", async () => {
+    const { fetch } = stub({ path: null });
+
+    await expect(new EngineClient({ endpoint, fetch }).pickFolder()).resolves.toBeNull();
+  });
+
+  it("rejects a reply that is not a path or null", async () => {
+    const { fetch } = stub({ path: 7 });
+
+    await expect(new EngineClient({ endpoint, fetch }).pickFolder()).rejects.toMatchObject({
+      kind: "schema",
+    });
   });
 });
 
@@ -214,6 +314,17 @@ describe("EngineClient failures", () => {
     expect((error as EngineError).message).toContain("127.0.0.1:8731");
   });
 
+  it("re-throws an EngineError from the fetch unchanged", async () => {
+    const failure = new EngineError("probe_unsupported", "a FLAC header does not carry the rate");
+    const fetch: FetchLike = () => Promise.reject(failure);
+    const client = new EngineClient({ endpoint, fetch });
+
+    const error = await client.health().catch((caught: unknown) => caught);
+
+    expect(error).toBe(failure);
+    expect((error as EngineError).kind).toBe("probe_unsupported");
+  });
+
   it("rejects a body that is not JSON", async () => {
     const fetch: FetchLike = () =>
       Promise.resolve(new Response("not json", { status: 200 }));
@@ -252,5 +363,37 @@ describe("EngineClient failures", () => {
 
     expect(spy).toHaveBeenCalledOnce();
     spy.mockRestore();
+  });
+});
+
+describe("EngineClient.transcribe", () => {
+  it("posts the path and returns the segments", async () => {
+    const { fetch, calls } = stub({ segments: [{ start_ms: 0, end_ms: 900, text: "door creak" }] });
+
+    const transcript = await new EngineClient({ endpoint, fetch }).transcribe("/slates/a.wav");
+
+    expect(calls[0]?.[0]).toBe("http://127.0.0.1:8731/transcribe");
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ path: "/slates/a.wav" });
+    expect(transcript.segments[0]?.text).toBe("door creak");
+  });
+});
+
+describe("EngineClient.cancelTranscribe", () => {
+  it("posts the path and returns whether a run was in flight", async () => {
+    const { fetch, calls } = stub({ cancelled: true });
+
+    await expect(
+      new EngineClient({ endpoint, fetch }).cancelTranscribe("/slates/a.wav"),
+    ).resolves.toBe(true);
+    expect(calls[0]?.[0]).toBe("http://127.0.0.1:8731/transcribe/cancel");
+    expect(JSON.parse(String(calls[0]?.[1]?.body))).toEqual({ path: "/slates/a.wav" });
+  });
+
+  it("returns false when no run was in flight", async () => {
+    const { fetch } = stub({ cancelled: false });
+
+    await expect(
+      new EngineClient({ endpoint, fetch }).cancelTranscribe("/slates/a.wav"),
+    ).resolves.toBe(false);
   });
 });

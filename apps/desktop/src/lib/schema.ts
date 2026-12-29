@@ -34,14 +34,24 @@ export const CategoryScoreSchema = z.object({
 
 /** Slate fields parsed from a description without running the classifier. */
 export const SlateFieldsSchema = z.object({
+  raw_text: z.string(),
   description: z.string(),
-  fx_name: z.string(),
-  keywords: z.array(z.string()),
-  creator_id: z.string().nullable().optional(),
-  source_id: z.string().nullable().optional(),
-  user_category: z.string().nullable().optional(),
-  vendor_category: z.string().nullable().optional(),
-  user_data: z.string().nullable().optional(),
+  project: z.string().nullable().optional(),
+  location: z.string().nullable().optional(),
+  microphones: z.array(z.string()).optional(),
+  mic_types: z.array(z.string()).optional(),
+  mic_setup: z.array(z.string()).optional(),
+  recorder: z.string().nullable().optional(),
+  sample_rate: z.number().int().nonnegative().nullable().optional(),
+  bit_depth: z.string().nullable().optional(),
+  take: z.string().nullable().optional(),
+  scene: z.string().nullable().optional(),
+  slate: z.string().nullable().optional(),
+  perspective: z.array(z.string()).optional(),
+  date: z.string().nullable().optional(),
+  creator: z.string().nullable().optional(),
+  notes: z.string().nullable().optional(),
+  unparsed: z.array(z.string()).optional(),
 });
 
 /** One prediction, as returned by `POST /predict`. */
@@ -83,8 +93,7 @@ export const TaxonomyEntrySchema = z.object({
   category: z.string(),
   subcategory: z.string(),
   cat_short: z.string(),
-  category_full: z.string(),
-  description: z.string().optional(),
+  explanation: z.string().optional(),
 });
 
 /** The `/taxonomy/search` envelope. */
@@ -104,6 +113,97 @@ export const ShutdownResponseSchema = z.object({
   schema_version: z.number().int(),
   ok: z.boolean(),
 });
+
+/** One audio file a folder scan found. */
+export const ScannedFileSchema = z.object({
+  path: z.string(),
+  name: z.string(),
+});
+
+/** A path the scan skipped, with a stable reason identifier. */
+export const SkippedPathSchema = z.object({
+  path: z.string(),
+  reason: z.string(),
+});
+
+/** A directory the scan could not list. */
+export const UnreadablePathSchema = z.object({
+  path: z.string(),
+  message: z.string(),
+});
+
+/** The `scan_folder` reply. */
+export const ScanReplySchema = z.object({
+  root: z.string(),
+  files: z.array(ScannedFileSchema),
+  skipped: z.array(SkippedPathSchema),
+  unreadable: z.array(UnreadablePathSchema),
+});
+
+/** The stream parameters a header probe reports. */
+export const ProbeSourceSchema = z.object({
+  format: z.string(),
+  sample_rate: z.number().int(),
+  channels: z.number().int(),
+  layout: z.string(),
+  bits_per_sample: z.number().int().nullable(),
+  duration_seconds: z.number().nullable(),
+});
+
+/** The `probe_file` reply. */
+export const ProbeReplySchema = z.object({
+  path: z.string(),
+  source: ProbeSourceSchema,
+});
+
+/** The `pick_folder` and `pick_file` reply: the chosen path, or `null` when cancelled. */
+export const PickReplySchema = z.object({
+  path: z.string().nullable(),
+});
+
+/** One timed span of speech in a transcript. */
+export const TranscriptSegmentSchema = z.object({
+  start_ms: z.number().int().nonnegative(),
+  end_ms: z.number().int().nonnegative(),
+  text: z.string(),
+});
+
+/** The `transcribe` reply. */
+export const TranscriptSchema = z.object({
+  segments: z.array(TranscriptSegmentSchema),
+});
+
+/** One planned rename, carrying the skip identifier and reason only when the row is blocked. */
+export const RenamePlanEntrySchema = z.object({
+  from: z.string(),
+  to: z.string(),
+  skip: z.string().nullable().optional(),
+  reason: z.string().nullable().optional(),
+});
+
+/** The `rename_plan` reply. */
+export const RenamePlanReplySchema = z.object({
+  directory: z.string(),
+  entries: z.array(RenamePlanEntrySchema),
+  actionable: z.number().int().nonnegative(),
+  blocked: z.number().int().nonnegative(),
+});
+
+/** The `rename_apply` reply. */
+export const RenameApplyReplySchema = z.object({
+  renamed: z.number().int().nonnegative(),
+  blocked: z.number().int().nonnegative(),
+  journal: z.string(),
+});
+
+/** The `rename_undo` reply. */
+export const RenameUndoReplySchema = z.object({
+  restored: z.number().int().nonnegative(),
+  already_restored: z.number().int().nonnegative(),
+});
+
+/** The `export_write` reply: the byte count, which crosses IPC as a number. */
+export const ExportReplySchema = z.number().int().nonnegative();
 
 /** Model identity, shown in the About panel. */
 export const ModelInfoSchema = z.object({
@@ -146,6 +246,34 @@ export type Health = z.infer<typeof HealthSchema>;
 export type TaxonomyEntry = z.infer<typeof TaxonomyEntrySchema>;
 /** Parsed slate fields. */
 export type SlateFields = z.infer<typeof SlateFieldsSchema>;
+/** One audio file a folder scan found. */
+export type ScannedFile = z.infer<typeof ScannedFileSchema>;
+/** A path the scan skipped. */
+export type SkippedPath = z.infer<typeof SkippedPathSchema>;
+/** A directory the scan could not list. */
+export type UnreadablePath = z.infer<typeof UnreadablePathSchema>;
+/** A parsed folder scan. */
+export type ScanReply = z.infer<typeof ScanReplySchema>;
+/** The stream parameters a header probe reports. */
+export type ProbeSource = z.infer<typeof ProbeSourceSchema>;
+/** A parsed header probe. */
+export type ProbeReply = z.infer<typeof ProbeReplySchema>;
+/** A parsed picker reply. */
+export type PickReply = z.infer<typeof PickReplySchema>;
+/** One timed span of speech. */
+export type TranscriptSegment = z.infer<typeof TranscriptSegmentSchema>;
+/** A parsed transcription. */
+export type Transcript = z.infer<typeof TranscriptSchema>;
+/** One planned rename. */
+export type RenamePlanEntry = z.infer<typeof RenamePlanEntrySchema>;
+/** A parsed rename plan. */
+export type RenamePlanReply = z.infer<typeof RenamePlanReplySchema>;
+/** A parsed rename apply. */
+export type RenameApplyReply = z.infer<typeof RenameApplyReplySchema>;
+/** A parsed rename undo. */
+export type RenameUndoReply = z.infer<typeof RenameUndoReplySchema>;
+/** The byte count an export wrote. */
+export type ExportReply = z.infer<typeof ExportReplySchema>;
 
 /**
  * Whether the server's contract version is one this client implements.

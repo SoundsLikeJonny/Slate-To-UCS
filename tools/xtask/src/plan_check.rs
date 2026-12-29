@@ -9,7 +9,7 @@ use std::path::Path;
 use crate::repo_root;
 
 /// The number of task rows the plan must contain.
-const TASK_COUNT: usize = 100;
+const TASK_COUNT: usize = 101;
 
 /// Run the plan structure check.
 ///
@@ -309,7 +309,7 @@ mod tests {
 
         let err = check_plan(dir.path()).expect_err("99 rows");
 
-        assert!(err.contains("99 task rows, expected 100"), "got {err}");
+        assert!(err.contains("100 task rows, expected 101"), "got {err}");
     }
 
     #[test]
@@ -368,13 +368,13 @@ mod tests {
     #[test]
     fn a_missing_dependency_is_reported() {
         let mut rows = valid_rows();
-        rows[9] = plan_row("T010", "T101", "implementer", "a command", "[ ]");
+        rows[9] = plan_row("T010", "T999", "implementer", "a command", "[ ]");
         let dir = fixture(&rows);
 
         let err = check_plan(dir.path()).expect_err("missing dep");
 
         assert!(
-            err.contains("T010 depends on T101, which does not exist"),
+            err.contains("T010 depends on T999, which does not exist"),
             "got {err}"
         );
     }
