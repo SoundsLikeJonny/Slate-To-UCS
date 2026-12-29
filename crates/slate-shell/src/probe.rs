@@ -667,12 +667,21 @@ mod tests {
         use std::ffi::OsStr;
         use std::os::unix::ffi::OsStrExt;
 
-        let dir = tempfile::tempdir().expect("temp dir");
-        let name = OsStr::from_bytes(b"take_\xff.wav");
-        let path = dir.path().join(name);
-        std::fs::write(&path, wav_bytes(&fmt())).expect("write");
+        // Built in memory rather than written to disk: APFS and HFS+ reject a non-UTF-8
+        // name, so a fixture file would fail to create on macOS and test the filesystem
+        // instead of the serialiser.
+        let reply = ProbeReply {
+            path: PathBuf::from(OsStr::from_bytes(b"take_\xff.wav")),
+            source: ProbeSource {
+                format: "WAV",
+                sample_rate: 48_000,
+                channels: 2,
+                layout: "stereo",
+                bits_per_sample: Some(24),
+                duration_seconds: Some(1.0),
+            },
+        };
 
-        let reply = probe_file(&path).expect("probe");
         let json = serde_json::to_value(&reply).expect("serialise");
         let text = json["path"].as_str().expect("path string");
 
