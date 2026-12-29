@@ -16,6 +16,7 @@ import {
   applyEdits,
   commonDirectory,
   nameDiff,
+  parentDirectory,
   planRequest,
   renameRows,
   summarisePlan,
@@ -82,6 +83,9 @@ export interface RenamePanelProps {
 export const SPANS_FOLDERS =
   "The queue spans more than one folder, so it cannot be planned as one rename.";
 
+/** The sentence shown when the included rows name no folder at all. */
+export const NO_FOLDER = "The rows name no folder, so they cannot be planned as one rename.";
+
 /** The sentence shown when nothing can be planned yet. */
 export const NO_PREDICTIONS = "No rows have a prediction yet.";
 
@@ -116,6 +120,14 @@ function PreviewRow({
 }): React.ReactElement {
   const diff = nameDiff(row.fileName, row.name);
   const errorId = useId();
+  const blockedId = useId();
+  // Only an entry that carries a skip is a block, so an actionable row's input does not
+  // describe itself with the flag paragraph.
+  const isBlocked =
+    blocked !== undefined && blocked.skip !== null && blocked.skip !== undefined;
+  const describedBy = [row.verdict.ok ? null : errorId, isBlocked ? blockedId : null]
+    .filter((id): id is string => id !== null)
+    .join(" ");
   return (
     <li className={blocked === undefined ? "rename__row" : "rename__row rename__row--blocked"}>
       <input
@@ -139,16 +151,16 @@ function PreviewRow({
         value={row.name}
         aria-label={`New name for ${row.fileName}`}
         aria-invalid={!row.verdict.ok}
-        aria-describedby={row.verdict.ok ? undefined : errorId}
+        aria-describedby={describedBy === "" ? undefined : describedBy}
         onChange={(event) => onName(event.target.value)}
       />
       {row.verdict.ok ? null : (
-        <p className="field__error" id={errorId}>
+        <p className="field__error" id={errorId} role="alert">
           {row.verdict.reason}
         </p>
       )}
       {blocked === undefined ? null : (
-        <p className="rename__blocked">
+        <p className="rename__blocked" id={blockedId}>
           <span className="rename__flag">Blocked</span>
           <span className="rename__reason">{blocked.reason ?? blocked.skip}</span>
         </p>
@@ -172,25 +184,31 @@ export function RenamePanel({ rows, storage, plan }: RenamePanelProps): React.Re
     [directory, preview],
   );
   const [planState, setPlanState] = useState<PlanState>({ state: "idle" });
+  const [attempt, setAttempt] = useState(0);
   const planToken = useRef(0);
   const lastRequest = useRef<string | null>(null);
+  const lastPlanner = useRef<RenamePlanner | null>(null);
   const planner = plan ?? planRenamesOverIpc;
 
+  // `attempt` is a dependency without a read in the body: it is the only way to re-run this
+  // effect after a failure, because a failed body clears `lastRequest` but changes no other dep.
   useEffect(() => {
     if (request === null || request.requests.length === 0) {
       // The token moves on so a reply still in flight cannot land on an empty preview.
       planToken.current += 1;
       lastRequest.current = null;
+      lastPlanner.current = null;
       setPlanState((current) => (current.state === "idle" ? current : { state: "idle" }));
       return;
     }
     const body = JSON.stringify(request);
-    if (lastRequest.current === body) {
+    if (lastRequest.current === body && lastPlanner.current === planner) {
       // The same body is already planned or in flight: a re-render, a keystroke that left the
       // request unchanged, or the second mount StrictMode makes in development.
       return;
     }
     lastRequest.current = body;
+    lastPlanner.current = planner;
     const token = planToken.current + 1;
     planToken.current = token;
     setPlanState({ state: "planning" });
@@ -202,11 +220,13 @@ export function RenamePanel({ rows, storage, plan }: RenamePanelProps): React.Re
         },
         (error: unknown) => {
           if (planToken.current === token) {
+            // A failed body must be plannable again, so the guard cannot skip the retry.
+            lastRequest.current = null;
             setPlanState({ state: "failed", reason: failureText(error) });
           }
         },
       );
-  }, [request, planner]);
+  }, [request, planner, attempt]);
 
   const blocked = useMemo(() => {
     const entries = new Map<string, RenamePlanEntry>();
@@ -221,6 +241,8 @@ export function RenamePanel({ rows, storage, plan }: RenamePanelProps): React.Re
 
   const summary = planState.state === "planned" ? summarisePlan(planState.reply) : null;
   const unpredicted = unpredictedNotice(unpredictedCount(rows));
+  const firstIncluded = included[0];
+  const folderless = firstIncluded !== undefined && parentDirectory(firstIncluded.id) === null;
 
   return (
     <section
@@ -229,6 +251,11 @@ export function RenamePanel({ rows, storage, plan }: RenamePanelProps): React.Re
       aria-busy={planState.state === "planning"}
     >
       <h2 className="rename__title">Rename {preview.length} rows</h2>
+      {planState.state === "planning" ? (
+        <p className="rename__status" role="status">
+          Planning
+        </p>
+      ) : null}
       <p className="field__hint">{DRY_RUN}</p>
       {unpredicted === null ? null : <p className="field__hint">{unpredicted}</p>}
       {preview.length === 0 ? (
@@ -237,6 +264,10 @@ export function RenamePanel({ rows, storage, plan }: RenamePanelProps): React.Re
         <>
           {included.length === 0 ? (
             <p className="field__hint">{NO_INCLUDED}</p>
+          ) : folderless ? (
+            <p className="field__error" role="alert">
+              {NO_FOLDER}
+            </p>
           ) : directory === null ? (
             <p className="field__error" role="alert">
               {SPANS_FOLDERS}
@@ -262,9 +293,18 @@ export function RenamePanel({ rows, storage, plan }: RenamePanelProps): React.Re
                 </div>
               )}
               {planState.state === "failed" ? (
-                <p className="field__error" role="alert">
-                  The rename plan failed: {planState.reason}
-                </p>
+                <div className="rename__failure">
+                  <p className="field__error" role="alert">
+                    The rename plan failed: {planState.reason}
+                  </p>
+                  <button
+                    type="button"
+                    className="button"
+                    onClick={() => setAttempt((current) => current + 1)}
+                  >
+                    Try again
+                  </button>
+                </div>
               ) : null}
             </>
           )}

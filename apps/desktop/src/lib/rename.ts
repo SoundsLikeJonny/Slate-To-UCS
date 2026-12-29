@@ -158,9 +158,6 @@ export function commonDirectory(paths: readonly string[]): string | null {
     return null;
   }
   const directory = parentDirectory(first);
-  if (directory === null) {
-    return null;
-  }
   return paths.every((path) => parentDirectory(path) === directory) ? directory : null;
 }
 
@@ -174,7 +171,8 @@ function rowOf(id: string, fileName: string, included: boolean, name: string): R
  *
  * The rule is Rust's `Path::extension`, which `crates/slate-cli/src/scan.rs` uses to build
  * the same name: a name that starts with a dot and holds no other dot has no extension, and
- * the part after the last dot wins, so `take.tar.gz` keeps `gz`.
+ * the part after the last dot wins, so `take.tar.gz` keeps `gz`. A name that ends with a dot
+ * yields the empty string, which {@link withExtension} treats as absent.
  */
 function extensionOf(fileName: string): string | null {
   const dot = fileName.lastIndexOf(".");

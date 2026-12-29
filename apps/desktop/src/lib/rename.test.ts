@@ -122,13 +122,24 @@ describe("renameRows", () => {
   it("builds the name from the override when the row has one", () => {
     const rows = renameRows([row({ override: "GLASSBreak" })], defaults());
 
-    expect(named(rows, "/slates/take-01.wav").name).toMatch(/^GLASSBreak_/);
+    expect(named(rows, "/slates/take-01.wav").name).toBe(
+      "GLASSBreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
+    );
   });
 
   it("keeps a row whose override supplies the only CatID", () => {
     const rows = renameRows([row({ prediction: null, override: "GLASSBreak" })], defaults());
 
     expect(rows.map((candidate) => candidate.id)).toEqual(["/slates/take-01.wav"]);
+    expect(named(rows, "/slates/take-01.wav").name).toBe(
+      "GLASSBreak_GLASSBreak_ThickAsThieves_MKH416.wav",
+    );
+  });
+
+  it("builds an empty name when the template is empty", () => {
+    const rows = renameRows([row()], defaults({ template: "" }));
+
+    expect(named(rows, "/slates/take-01.wav").name).toBe("");
   });
 
   it("keeps the extension of the source file", () => {
@@ -301,13 +312,16 @@ describe("renameRequests", () => {
 
   it("keeps the queue order", () => {
     const rows = renameRows(
-      [row(), row({ id: "/slates/take-02.wav", fileName: "take-02.wav" })],
+      [
+        row({ id: "/slates/b.wav", fileName: "b.wav" }),
+        row({ id: "/slates/a.wav", fileName: "a.wav" }),
+      ],
       defaults(),
     );
 
     expect(renameRequests(rows).map((request) => request.from)).toEqual([
-      "/slates/take-01.wav",
-      "/slates/take-02.wav",
+      "/slates/b.wav",
+      "/slates/a.wav",
     ]);
   });
 
@@ -579,6 +593,13 @@ describe("summarisePlan", () => {
 
   it("counts an empty plan as zero", () => {
     expect(summarisePlan(reply([]))).toEqual({ actionable: 0, blocked: 0, groups: [] });
+  });
+
+  it("counts an entry whose skip is absent as actionable", () => {
+    const summary = summarisePlan(reply([entry({ skip: undefined })]));
+
+    expect(summary.actionable).toBe(1);
+    expect(summary.blocked).toBe(0);
   });
 
   it("counts the entries when the reply totals disagree", () => {

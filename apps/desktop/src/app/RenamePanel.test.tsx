@@ -2,7 +2,7 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { RenamePanel, planRenamesOverIpc } from "./RenamePanel.tsx";
+import { RenamePanel, NO_FOLDER, SPANS_FOLDERS, planRenamesOverIpc } from "./RenamePanel.tsx";
 import { ipcFetch } from "../lib/ipc.ts";
 import { DEFAULT_SETTINGS, type Settings } from "../lib/settings.ts";
 import {
@@ -14,8 +14,13 @@ import type { ReviewRow } from "../lib/queue.ts";
 import type { Prediction, RenamePlanEntry, RenamePlanReply } from "../lib/schema.ts";
 import type { RenamePlanRequest } from "../lib/rename.ts";
 
+const holder = vi.hoisted(() => ({
+  realIpcFetch: null as null | typeof import("../lib/ipc.ts").ipcFetch,
+}));
+
 vi.mock("../lib/ipc.ts", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../lib/ipc.ts")>();
+  holder.realIpcFetch = actual.ipcFetch;
   return { ...actual, ipcFetch: vi.fn(actual.ipcFetch) };
 });
 
@@ -96,7 +101,10 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
 
 afterEach(() => {
   delete (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
-  vi.mocked(ipcFetch).mockClear();
+  vi.mocked(ipcFetch).mockReset();
+  if (holder.realIpcFetch !== null) {
+    vi.mocked(ipcFetch).mockImplementation(holder.realIpcFetch);
+  }
 });
 
 const CREATOR = "ThickAsThieves";
@@ -342,6 +350,50 @@ describe("RenamePanel", () => {
     );
   });
 
+  it("plans again when the retry button is pressed after a failure", async () => {
+    const user = userEvent.setup();
+    const plan = vi
+      .fn<(request: RenamePlanRequest) => Promise<RenamePlanReply>>()
+      .mockRejectedValueOnce(new Error("the sidecar is not ready"))
+      .mockResolvedValueOnce(reply([entry()]));
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={plan}
+      />,
+    );
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The rename plan failed: the sidecar is not ready",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    expect(await screen.findByText("1 ready, 0 blocked", { selector: "p" })).toBeInTheDocument();
+    expect(plan).toHaveBeenCalledTimes(2);
+  });
+
+  it("announces that the plan is running", async () => {
+    const pending = deferred<RenamePlanReply>();
+    const plan = vi.fn(() => pending.promise);
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={plan}
+      />,
+    );
+
+    expect(await screen.findByRole("status")).toHaveTextContent("Planning");
+
+    await act(async () => {
+      pending.resolve(reply([entry()]));
+      await Promise.resolve();
+    });
+    await settled();
+    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("does not plan again when the request body is unchanged", async () => {
     const storage = storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE });
     const plan = recording(reply([entry()]));
@@ -449,9 +501,22 @@ describe("RenamePanel", () => {
       />,
     );
 
-    expect(screen.getByRole("alert")).toHaveTextContent(
-      "The queue spans more than one folder, so it cannot be planned as one rename.",
+    expect(screen.getByRole("alert")).toHaveTextContent(SPANS_FOLDERS);
+    expect(plan).not.toHaveBeenCalled();
+  });
+
+  it("says when the rows name no folder", () => {
+    const plan = recording(reply([entry()]));
+    render(
+      <RenamePanel
+        rows={[row({ id: "take-01.wav" })]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={plan}
+      />,
     );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(NO_FOLDER);
+    expect(screen.queryByText(SPANS_FOLDERS)).not.toBeInTheDocument();
     expect(plan).not.toHaveBeenCalled();
   });
 
