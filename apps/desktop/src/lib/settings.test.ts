@@ -183,10 +183,10 @@ describe("validateField", () => {
     });
   });
 
-  it("trims a filename template", () => {
-    expect(validateField("filenameTemplate", "  {catId}_{fxName}  ")).toEqual({
-      value: "{catId}_{fxName}",
-      problem: null,
+  it("rejects a filename template with surrounding spaces", () => {
+    expect(validateField("filenameTemplate", "  {catId}_{fxName}_{creator}_{source}  ")).toEqual({
+      value: DEFAULT_SETTINGS.filenameTemplate,
+      problem: "A filename template cannot start or end with a space.",
     });
   });
 
@@ -225,12 +225,12 @@ describe("mergeSettings", () => {
   it("keeps a valid destination and template", () => {
     const { settings, problems } = mergeSettings({
       outputDestination: "D:/slate",
-      filenameTemplate: "{catId}_{fxName}",
+      filenameTemplate: "{catId}_{fxName}_{creator}_{source}",
     });
 
     expect(problems).toEqual([]);
     expect(settings.outputDestination).toBe("D:/slate");
-    expect(settings.filenameTemplate).toBe("{catId}_{fxName}");
+    expect(settings.filenameTemplate).toBe("{catId}_{fxName}_{creator}_{source}");
   });
 
   it("falls back a broken template and reports it", () => {
@@ -314,7 +314,7 @@ describe("serialiseSettings", () => {
       portOverride: 8731,
       telemetryEnabled: true,
       outputDestination: "D:/slate",
-      filenameTemplate: "{catId}_{fxName}_{creator}_{source}_{userData}",
+      filenameTemplate: "{catId}_{fxName}_{creator}_{source}",
     };
 
     const { settings, problems } = parseSettings(serialiseSettings(custom));

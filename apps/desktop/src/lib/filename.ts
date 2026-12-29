@@ -63,6 +63,28 @@ export interface FilenameInput {
 /** The outcome of validating a file name. */
 export type FilenameVerdict = { readonly ok: true } | { readonly ok: false; readonly reason: string };
 
+/** The tokens a UCS filename template must use, in order, joined by `_`. */
+export const UCS_TEMPLATE_TOKENS = ["catId", "fxName", "creator", "source"] as const;
+
+/**
+ * The reason a template that is not the UCS shape is rejected.
+ *
+ * A template that drops a field, reorders the fields or separates them with anything but an
+ * underscore expands to a name {@link validateFilename} rejects. Rejecting the template is
+ * the only way to keep "every accepted template round-trips" true.
+ */
+export const TEMPLATE_SHAPE_REASON =
+  "A filename template must be {catId}_{fxName}_{creator}_{source}.";
+
+/**
+ * The reason the `userData` token is rejected.
+ *
+ * A fifth field cannot be told apart from an effect name that contains an underscore, so
+ * {@link parseFilename} would mis-split the name. T025 owns the collision and template
+ * rules and adds the token with a disambiguation rule.
+ */
+export const USER_DATA_TOKEN_REASON = "The {userData} token is not available yet.";
+
 /** The parts of a file name. */
 export interface FilenameParts {
   /** The CatID, for example `DOORCreak`. */
@@ -151,7 +173,9 @@ function templateTokens(template: string): readonly string[] {
  *
  * The token set is closed, so a template that names a field the builder does not have is
  * rejected rather than expanded to an empty string. A brace outside a token is reported as
- * unclosed, because it is a typo the user must see.
+ * unclosed, because it is a typo the user must see. The shape is fixed to the UCS field
+ * order joined by `_`, so every accepted template expands to a name
+ * {@link validateFilename} accepts. T025 widens the shape.
  */
 export function validateTemplate(template: string): FilenameVerdict {
   const trimmed = template.trim();
@@ -172,11 +196,20 @@ export function validateTemplate(template: string): FilenameVerdict {
   if (tokens.length === 0) {
     return { ok: false, reason: "A filename template needs at least one token." };
   }
-  for (const token of tokens) {
-    const name = token.slice(1, -1);
+  const names = tokens.map((token) => token.slice(1, -1));
+  for (const name of names) {
     if (!isFilenameToken(name)) {
       return { ok: false, reason: `"${name}" is not a filename token.` };
     }
+    if (name === "userData") {
+      return { ok: false, reason: USER_DATA_TOKEN_REASON };
+    }
+  }
+  const matchesShape =
+    names.length === UCS_TEMPLATE_TOKENS.length &&
+    names.every((name, index) => name === UCS_TEMPLATE_TOKENS[index]);
+  if (!matchesShape || template !== tokens.join("_")) {
+    return { ok: false, reason: TEMPLATE_SHAPE_REASON };
   }
   return { ok: true };
 }
@@ -198,7 +231,7 @@ export function expandTemplate(template: string, values: TemplateValues): string
  * Build a filename from a prediction and the user's defaults.
  *
  * An empty creator or source becomes {@link NONE}, which is the UCS placeholder, so the name
- * keeps its four fields. The template decides the order and which fields appear.
+ * keeps its four fields. The template decides which fields appear.
  */
 export function filenameFromSettings(input: FilenameInput, defaults: FilenameDefaults): string {
   return expandTemplate(defaults.template, {

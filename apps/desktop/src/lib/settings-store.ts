@@ -47,7 +47,16 @@ export function memoryStorage(initial: Readonly<Record<string, string>> = {}): S
 }
 
 /**
- * The webview's `localStorage`, or an in-memory storage when it is unavailable.
+ * The store used when the webview refuses `localStorage`.
+ *
+ * It is one module-level store, not one per call: the app shell, the settings panel and the
+ * rename screens each call {@link browserStorage}, and a fresh store per call would let them
+ * read different values in the same session.
+ */
+const fallback = memoryStorage();
+
+/**
+ * The webview's `localStorage`, or the shared in-memory storage when it is unavailable.
  *
  * Reading `globalThis.localStorage` itself throws in a webview with storage disabled, so the
  * access is guarded. Settings then last for the session instead of stopping the app.
@@ -59,9 +68,9 @@ export function browserStorage(): SettingsStorage {
       return storage;
     }
   } catch {
-    // The webview refused storage; the memory fallback below is the whole answer.
+    // The webview refused storage; the shared fallback below is the whole answer.
   }
-  return memoryStorage();
+  return fallback;
 }
 
 /**

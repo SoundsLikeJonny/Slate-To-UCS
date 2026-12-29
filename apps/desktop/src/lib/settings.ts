@@ -140,15 +140,16 @@ export function validateField<K extends keyof Settings>(
       return { value: text as Settings[K], problem: null };
     }
     case "filenameTemplate": {
-      const text = trimmed(value);
-      if (text === undefined || text.length === 0) {
+      if (typeof value !== "string" || value.trim().length === 0) {
         return { value: fallback, problem: "filenameTemplate must not be empty" };
       }
-      const verdict = validateTemplate(text);
+      // The template is validated untrimmed so its own "cannot start or end with a space"
+      // rule reaches the user instead of being silently repaired here.
+      const verdict = validateTemplate(value);
       if (!verdict.ok) {
         return { value: fallback, problem: verdict.reason };
       }
-      return { value: text as Settings[K], problem: null };
+      return { value: value as Settings[K], problem: null };
     }
     default: {
       const unreachable: never = key;

@@ -100,7 +100,7 @@ const TEXT_FIELDS: readonly TextField[] = [
   {
     key: "filenameTemplate",
     label: "Filename template",
-    hint: "Tokens: {catId} {fxName} {creator} {source} {userData}.",
+    hint: "Tokens: {catId} {fxName} {creator} {source}.",
   },
 ];
 
@@ -207,7 +207,7 @@ export function SettingsPanel({
       <h2 className="settings__title">Settings</h2>
       {loaded.problems.length > 0 && (
         <div className="field__error" role="alert">
-          <p>Stored settings could not be used, so the defaults are shown:</p>
+          <p>Some stored settings could not be used, so their defaults are shown:</p>
           <ul>
             {loaded.problems.map((problem) => (
               <li key={problem}>{problem}</li>
@@ -219,6 +219,7 @@ export function SettingsPanel({
         {TEXT_FIELDS.map((field) => {
           const problem = errors[field.key];
           const inputId = `settings-${field.key}`;
+          const hintId = `${inputId}-hint`;
           const errorId = `${inputId}-error`;
           return (
             <div className="field" key={field.key}>
@@ -232,10 +233,12 @@ export function SettingsPanel({
                 inputMode={field.inputMode}
                 value={drafts[field.key]}
                 aria-invalid={problem !== undefined}
-                aria-describedby={problem === undefined ? undefined : errorId}
+                aria-describedby={problem === undefined ? hintId : `${hintId} ${errorId}`}
                 onChange={(event) => handleText(field.key, event.target.value)}
               />
-              <p className="field__hint">{field.hint}</p>
+              <p className="field__hint" id={hintId}>
+                {field.hint}
+              </p>
               {problem !== undefined && (
                 <p className="field__error" id={errorId} role="alert">
                   {problem}

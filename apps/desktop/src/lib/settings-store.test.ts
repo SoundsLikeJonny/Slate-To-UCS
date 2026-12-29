@@ -69,29 +69,12 @@ describe("memoryStorage", () => {
 });
 
 describe("browserStorage", () => {
-  it("reads and writes the webview's localStorage", () => {
-    const storage = browserStorage();
-
-    storage.setItem("slate.test.browser", "1");
-
-    expect(storage.getItem("slate.test.browser")).toBe("1");
-    globalThis.localStorage.removeItem("slate.test.browser");
-  });
-
-  it("falls back to memory when the webview refuses storage", () => {
+  /** Run `body` with `globalThis.localStorage` replaced, then restore it. */
+  function withLocalStorage(descriptor: PropertyDescriptor, body: () => void): void {
     const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
-    Object.defineProperty(globalThis, "localStorage", {
-      configurable: true,
-      get() {
-        throw new Error("storage is disabled");
-      },
-    });
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, ...descriptor });
     try {
-      const storage = browserStorage();
-
-      storage.setItem("a", "1");
-
-      expect(storage.getItem("a")).toBe("1");
+      body();
     } finally {
       if (original === undefined) {
         Reflect.deleteProperty(globalThis, "localStorage");
@@ -99,6 +82,46 @@ describe("browserStorage", () => {
         Object.defineProperty(globalThis, "localStorage", original);
       }
     }
+  }
+
+  it("returns the webview's localStorage when it is available", () => {
+    const fake = memoryStorage();
+
+    withLocalStorage({ value: fake }, () => {
+      expect(browserStorage()).toBe(fake);
+    });
+  });
+
+  it("shares one fallback store between calls when the webview refuses storage", () => {
+    withLocalStorage(
+      {
+        get() {
+          throw new Error("storage is disabled");
+        },
+      },
+      () => {
+        browserStorage().setItem("slate.test.shared", "1");
+
+        expect(browserStorage().getItem("slate.test.shared")).toBe("1");
+      },
+    );
+  });
+
+  it("falls back to memory when the webview refuses storage", () => {
+    withLocalStorage(
+      {
+        get() {
+          throw new Error("storage is disabled");
+        },
+      },
+      () => {
+        const storage = browserStorage();
+
+        storage.setItem("slate.test.fallback", "1");
+
+        expect(storage.getItem("slate.test.fallback")).toBe("1");
+      },
+    );
   });
 });
 
@@ -179,7 +202,7 @@ describe("saveSettings", () => {
     const custom: Settings = {
       ...DEFAULT_SETTINGS,
       outputDestination: "D:/slate",
-      filenameTemplate: "{catId}_{fxName}",
+      filenameTemplate: "{catId}_{fxName}_{creator}_{source}",
     };
 
     saveSettings(storage, custom);

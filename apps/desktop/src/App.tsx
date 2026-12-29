@@ -39,7 +39,11 @@ import {
 } from "./lib/queue.ts";
 import type { Health, TaxonomyEntry } from "./lib/schema.ts";
 import type { Settings } from "./lib/settings.ts";
-import { loadSettings, predictOptions } from "./lib/settings-store.ts";
+import {
+  loadSettings,
+  predictOptions,
+  type SettingsStorage,
+} from "./lib/settings-store.ts";
 
 /** What the status bar knows about the engine. */
 export type EngineStatus =
@@ -160,16 +164,32 @@ export function statusText(status: EngineStatus): string {
 export interface StatusBarProps {
   /** The current status. */
   readonly status: EngineStatus;
+  /** A one-line notice about the stored settings, or `null` when there is none. */
+  readonly notice?: string | null | undefined;
 }
 
 /** The bottom bar. */
-export function StatusBar({ status }: StatusBarProps): React.ReactElement {
+export function StatusBar({ status, notice }: StatusBarProps): React.ReactElement {
   return (
     <footer className="status" role="status" aria-live="polite">
       <span className={`status__dot status__dot--${statusTone(status)}`} aria-hidden="true" />
       <span>{statusText(status)}</span>
+      {notice !== undefined && notice !== null && (
+        <span className="status__notice">{notice}</span>
+      )}
     </footer>
   );
+}
+
+/**
+ * The status-bar notice for stored settings that could not be used.
+ *
+ * The settings panel shows the same problems in full; this line makes a corrupt store
+ * visible before the user opens that screen.
+ */
+export function settingsNotice(problems: readonly string[]): string | null {
+  if (problems.length === 0) return null;
+  return `Settings: ${problems.length} of the stored values could not be used`;
 }
 
 /** Props for {@link App}. */
@@ -178,6 +198,8 @@ export interface AppProps {
   readonly client?: EngineClient;
   /** The taxonomy the inspector starts with; a load from the engine replaces it. */
   readonly taxonomy?: readonly TaxonomyEntry[];
+  /** Where settings are read. Defaults to the webview's storage. */
+  readonly settingsStorage?: SettingsStorage | undefined;
 }
 
 /** Build a queue row for a dropped file. */
@@ -196,7 +218,11 @@ export function droppedRow(name: string): ReviewRow {
 }
 
 /** The application shell. */
-export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React.ReactElement {
+export function App({
+  client,
+  taxonomy: initialTaxonomy = [],
+  settingsStorage,
+}: AppProps): React.ReactElement {
   const route = useRoute();
   const [status, setStatus] = useState<EngineStatus>({ state: "checking" });
   const [taxonomy, setTaxonomy] = useState<readonly TaxonomyEntry[]>(initialTaxonomy);
@@ -208,7 +234,10 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
   const [scan, setScan] = useState<ScanState>(IDLE_SCAN);
   const [transcription, setTranscription] = useState<TranscriptionState>(IDLE_TRANSCRIPTION);
   const [isPredicting, setIsPredicting] = useState(false);
-  const [settings, setSettings] = useState<Settings>(() => loadSettings().settings);
+  const [loadedSettings] = useState(() => loadSettings(settingsStorage));
+  // The predict path reads the settings through this ref, so a run that started before the
+  // user changed a setting still predicts with the value the user sees now.
+  const settingsRef = useRef<Settings>(loadedSettings.settings);
   const cancelRef = useRef(false);
   // The table's latest rows, kept beside the state: a run's working copy goes stale the
   // moment another run writes to the table, so every merge reads the mirror instead.
@@ -373,7 +402,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
     let current = queue;
     setIsPredicting(true);
     await predictQueue(queue, {
-      predict: (texts) => engine.predict(texts, predictOptions(settings)),
+      predict: (texts) => engine.predict(texts, predictOptions(settingsRef.current)),
       onRow: (row) => {
         current = mirrorRow(current, row);
       },
@@ -463,10 +492,15 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
               reason={status.state === "unavailable" ? status.reason : undefined}
             />
           ) : (
-            <SettingsPanel onSettingsChange={setSettings} />
+            <SettingsPanel
+              storage={settingsStorage}
+              onSettingsChange={(next) => {
+                settingsRef.current = next;
+              }}
+            />
           )}
         </div>
-        <StatusBar status={status} />
+        <StatusBar status={status} notice={settingsNotice(loadedSettings.problems)} />
       </div>
     </ErrorBoundary>
   );

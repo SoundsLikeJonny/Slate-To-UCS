@@ -8,15 +8,18 @@ import {
   TAXONOMY_LIMIT,
   loadTaxonomy,
   probeEngine,
+  settingsNotice,
   statusText,
   statusTone,
   type EngineStatus,
 } from "./App.tsx";
 import { Inspector } from "./app/Inspector.tsx";
+import { navigate } from "./app/router.tsx";
 import { EngineClient, EngineError, type FetchLike } from "./lib/engine.ts";
 import { IPC_ENDPOINT, ipcFetch } from "./lib/ipc.ts";
 import type { ReviewRow } from "./lib/queue.ts";
 import type { Prediction, TaxonomyEntry } from "./lib/schema.ts";
+import { SETTINGS_STORAGE_KEY, memoryStorage } from "./lib/settings-store.ts";
 
 const health = {
   schema_version: 1,
@@ -403,6 +406,27 @@ describe("StatusBar", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent("Engine unavailable — no endpoint");
   });
+
+  it("shows a settings notice beside the status", () => {
+    const unavailable: EngineStatus = { state: "unavailable", reason: "no endpoint" };
+    const notice = "Settings: 1 of the stored values could not be used";
+
+    render(<StatusBar status={unavailable} notice={notice} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(notice);
+  });
+});
+
+describe("settingsNotice", () => {
+  it("is null when nothing was rejected", () => {
+    expect(settingsNotice([])).toBeNull();
+  });
+
+  it("counts the rejected values", () => {
+    expect(settingsNotice(["a", "b"])).toBe(
+      "Settings: 2 of the stored values could not be used",
+    );
+  });
 });
 
 describe("App", () => {
@@ -431,6 +455,16 @@ describe("App", () => {
 
     expect(screen.getByRole("region", { name: "Settings" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Queue" })).not.toBeInTheDocument();
+  });
+
+  it("reports stored settings that could not be used in the status bar", () => {
+    const storage = memoryStorage({ [SETTINGS_STORAGE_KEY]: "{ not json" });
+
+    render(<App settingsStorage={storage} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Settings: 1 of the stored values could not be used",
+    );
   });
 
   it("reports a missing endpoint in the status bar", async () => {
@@ -813,6 +847,31 @@ describe("App pipeline", () => {
     ]);
     expect(calls.filter((call) => call.path === "/predict").map((call) => call.body)).toEqual([
       { texts },
+    ]);
+  });
+
+  it("reads the settings when predict runs, not when the run started", async () => {
+    const { client, calls, release } = clientScanning(scanReply, { holdParse: true });
+    const user = userEvent.setup();
+    render(<App client={client} settingsStorage={memoryStorage()} />);
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
+    await within(screen.getByRole("region", { name: "Queue" })).findByText("a.wav");
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+    await waitFor(() => {
+      expect(calls.filter((call) => call.path === "/parse")).toHaveLength(1);
+    });
+
+    act(() => {
+      navigate("settings");
+    });
+    await user.type(screen.getByLabelText("Creator ID"), "JE");
+    release();
+
+    await waitFor(() => {
+      expect(calls.filter((call) => call.path === "/predict")).toHaveLength(1);
+    });
+    expect(calls.filter((call) => call.path === "/predict").map((call) => call.body)).toEqual([
+      { texts: ["slate for /audio/a.wav", "slate for /audio/b.wav"], creator_id: "JE" },
     ]);
   });
 

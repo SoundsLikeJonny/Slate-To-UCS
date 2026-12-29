@@ -86,7 +86,7 @@ describe("SettingsPanel", () => {
       portOverride: 8731,
       telemetryEnabled: true,
       outputDestination: "D:/slate",
-      filenameTemplate: "{catId}_{fxName}",
+      filenameTemplate: "{catId}_{fxName}_{creator}_{source}",
     });
 
     render(<SettingsPanel storage={storage} />);
@@ -100,7 +100,9 @@ describe("SettingsPanel", () => {
     expect(screen.getByLabelText("Port override")).toHaveValue("8731");
     expect(screen.getByLabelText("Telemetry")).toBeChecked();
     expect(screen.getByLabelText("Output destination")).toHaveValue("D:/slate");
-    expect(screen.getByLabelText("Filename template")).toHaveValue("{catId}_{fxName}");
+    expect(screen.getByLabelText("Filename template")).toHaveValue(
+      "{catId}_{fxName}_{creator}_{source}",
+    );
   });
 
   it("shows the defaults and the problem for corrupt stored text", () => {
@@ -111,6 +113,25 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("alert")).toHaveTextContent("settings file is not valid JSON");
     expect(screen.getByLabelText("Classifier model")).toHaveValue(DEFAULT_SETTINGS.model);
     expect(screen.getByLabelText("Filename template")).toHaveValue(DEFAULT_FILENAME_TEMPLATE);
+  });
+
+  it("keeps a good stored field and shows the default for a bad one", () => {
+    const storage = memoryStorage({
+      [SETTINGS_STORAGE_KEY]: '{"sttModel":"small.en","confidenceThreshold":9}',
+    });
+
+    render(<SettingsPanel storage={storage} />);
+
+    expect(screen.getByLabelText("Whisper model")).toHaveValue("small.en");
+    expect(screen.getByLabelText("Confidence threshold")).toHaveValue(
+      String(DEFAULT_SETTINGS.confidenceThreshold),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Some stored settings could not be used, so their defaults are shown",
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "confidenceThreshold must be a number from 0 to 1",
+    );
   });
 
   it("persists a valid creator and reports it upward", async () => {
@@ -149,7 +170,12 @@ describe("SettingsPanel", () => {
     render(<SettingsPanel storage={storage} />);
     const input = screen.getByLabelText("Confidence threshold");
 
+    await user.clear(input);
     await user.type(input, "2");
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "confidenceThreshold must be a number from 0 to 1",
+    );
+
     await user.clear(input);
     await user.type(input, "0.8");
 
@@ -193,7 +219,7 @@ describe("SettingsPanel", () => {
 
   it("rejects a template with an unknown token", async () => {
     const user = userEvent.setup();
-    const storage = memoryStorage();
+    const storage = storageWith({ filenameTemplate: DEFAULT_FILENAME_TEMPLATE });
     render(<SettingsPanel storage={storage} />);
     const input = screen.getByLabelText("Filename template");
 
@@ -202,8 +228,30 @@ describe("SettingsPanel", () => {
 
     expect(input).toHaveValue("{catId}_{nope}");
     expect(screen.getByRole("alert")).toHaveTextContent('"nope" is not a filename token.');
-    // The last value that validated was persisted; the rejected one was not.
-    expect(stored(storage)["filenameTemplate"]).toBe("{catId}_");
+    // Nothing typed here validated, so the stored template is still the one it started with.
+    expect(stored(storage)["filenameTemplate"]).toBe(DEFAULT_FILENAME_TEMPLATE);
+  });
+
+  it("describes each control with its hint", () => {
+    render(<SettingsPanel storage={memoryStorage()} />);
+
+    expect(screen.getByLabelText("Confidence threshold")).toHaveAccessibleDescription(
+      "From 0 to 1. Below this a row is shown as needing review.",
+    );
+  });
+
+  it("describes a control with its hint and its error together", async () => {
+    const user = userEvent.setup();
+    render(<SettingsPanel storage={memoryStorage()} />);
+    const input = screen.getByLabelText("Confidence threshold");
+
+    await user.clear(input);
+    await user.type(input, "2");
+
+    expect(input).toHaveAccessibleDescription(
+      "From 0 to 1. Below this a row is shown as needing review. " +
+        "confidenceThreshold must be a number from 0 to 1",
+    );
   });
 
   it("persists the telemetry switch", async () => {
