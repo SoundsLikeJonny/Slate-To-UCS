@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { USER_DATA_TOKEN_REASON } from "./filename.ts";
 import {
   DEFAULT_SETTINGS,
   MAX_ID_LENGTH,
@@ -25,6 +26,14 @@ describe("DEFAULT_SETTINGS", () => {
 
   it("lets the engine choose a port", () => {
     expect(DEFAULT_SETTINGS.portOverride).toBeNull();
+  });
+
+  it("renames in place until a destination is chosen", () => {
+    expect(DEFAULT_SETTINGS.outputDestination).toBeNull();
+  });
+
+  it("builds the UCS filename shape by default", () => {
+    expect(DEFAULT_SETTINGS.filenameTemplate).toBe("{catId}_{fxName}_{creator}_{source}");
   });
 
   it("declares every key exactly once", () => {
@@ -137,6 +146,68 @@ describe("validateField", () => {
       "telemetryEnabled must be true or false",
     );
   });
+
+  it("accepts a null output destination", () => {
+    expect(validateField("outputDestination", null)).toEqual({ value: null, problem: null });
+  });
+
+  it("trims an output destination", () => {
+    expect(validateField("outputDestination", "  D:/slate  ")).toEqual({
+      value: "D:/slate",
+      problem: null,
+    });
+  });
+
+  it("rejects an empty output destination", () => {
+    expect(validateField("outputDestination", "")).toEqual({
+      value: DEFAULT_SETTINGS.outputDestination,
+      problem: "outputDestination must be null or a non-empty string",
+    });
+  });
+
+  it("rejects a blank output destination", () => {
+    expect(validateField("outputDestination", "   ").problem).toBe(
+      "outputDestination must be null or a non-empty string",
+    );
+  });
+
+  it("rejects a non-string output destination", () => {
+    expect(validateField("outputDestination", 7).problem).toBe(
+      "outputDestination must be null or a non-empty string",
+    );
+  });
+
+  it("accepts the default filename template", () => {
+    expect(validateField("filenameTemplate", DEFAULT_SETTINGS.filenameTemplate)).toEqual({
+      value: DEFAULT_SETTINGS.filenameTemplate,
+      problem: null,
+    });
+  });
+
+  it("rejects a filename template with surrounding spaces", () => {
+    expect(validateField("filenameTemplate", "  {catId}_{fxName}_{creator}_{source}  ")).toEqual({
+      value: DEFAULT_SETTINGS.filenameTemplate,
+      problem: "A filename template cannot start or end with a space.",
+    });
+  });
+
+  it("rejects an empty filename template", () => {
+    expect(validateField("filenameTemplate", "  ")).toEqual({
+      value: DEFAULT_SETTINGS.filenameTemplate,
+      problem: "filenameTemplate must not be empty",
+    });
+  });
+
+  it("rejects a filename template with an unknown token", () => {
+    expect(validateField("filenameTemplate", "{catId}_{nope}")).toEqual({
+      value: DEFAULT_SETTINGS.filenameTemplate,
+      problem: '"nope" is not a filename token.',
+    });
+  });
+
+  it("rejects a non-string filename template", () => {
+    expect(validateField("filenameTemplate", 7).problem).toBe("filenameTemplate must not be empty");
+  });
 });
 
 describe("mergeSettings", () => {
@@ -150,6 +221,33 @@ describe("mergeSettings", () => {
     expect(problems).toEqual([]);
     expect(settings.sttModel).toBe("small.en");
     expect(settings.model).toBe(DEFAULT_SETTINGS.model);
+  });
+
+  it("keeps a valid destination and template", () => {
+    const { settings, problems } = mergeSettings({
+      outputDestination: "D:/slate",
+      filenameTemplate: "{catId}_{fxName}_{creator}_{source}",
+    });
+
+    expect(problems).toEqual([]);
+    expect(settings.outputDestination).toBe("D:/slate");
+    expect(settings.filenameTemplate).toBe("{catId}_{fxName}_{creator}_{source}");
+  });
+
+  it("falls back a broken template and reports it", () => {
+    const { settings, problems } = mergeSettings({ filenameTemplate: "{catId" });
+
+    expect(settings.filenameTemplate).toBe(DEFAULT_SETTINGS.filenameTemplate);
+    expect(problems).toEqual(["A filename template has an unclosed brace."]);
+  });
+
+  it("falls back a stored template that uses the userData token", () => {
+    const { settings, problems } = mergeSettings({
+      filenameTemplate: "{catId}_{fxName}_{creator}_{source}_{userData}",
+    });
+
+    expect(settings.filenameTemplate).toBe(DEFAULT_SETTINGS.filenameTemplate);
+    expect(problems).toEqual([USER_DATA_TOKEN_REASON]);
   });
 
   it("ignores an unknown key", () => {
@@ -225,6 +323,8 @@ describe("serialiseSettings", () => {
       defaultCreator: "JE",
       portOverride: 8731,
       telemetryEnabled: true,
+      outputDestination: "D:/slate",
+      filenameTemplate: "{catId}_{fxName}_{creator}_{source}",
     };
 
     const { settings, problems } = parseSettings(serialiseSettings(custom));

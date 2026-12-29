@@ -8,15 +8,18 @@ import {
   TAXONOMY_LIMIT,
   loadTaxonomy,
   probeEngine,
+  settingsNotice,
   statusText,
   statusTone,
   type EngineStatus,
 } from "./App.tsx";
 import { Inspector } from "./app/Inspector.tsx";
+import { navigate } from "./app/router.tsx";
 import { EngineClient, EngineError, type FetchLike } from "./lib/engine.ts";
 import { IPC_ENDPOINT, ipcFetch } from "./lib/ipc.ts";
 import type { ReviewRow } from "./lib/queue.ts";
 import type { Prediction, TaxonomyEntry } from "./lib/schema.ts";
+import { READ_FAILURE_NOTICE, SETTINGS_STORAGE_KEY, memoryStorage } from "./lib/settings-store.ts";
 
 const health = {
   schema_version: 1,
@@ -403,6 +406,33 @@ describe("StatusBar", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent("Engine unavailable — no endpoint");
   });
+
+  it("shows a settings notice beside the status", () => {
+    const unavailable: EngineStatus = { state: "unavailable", reason: "no endpoint" };
+    const notice = "Settings: 1 of the stored values could not be used";
+
+    render(<StatusBar status={unavailable} notice={notice} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(notice);
+  });
+});
+
+describe("settingsNotice", () => {
+  it("is null when nothing was rejected", () => {
+    expect(settingsNotice([])).toBeNull();
+  });
+
+  it("counts the rejected values", () => {
+    expect(settingsNotice(["a", "b"])).toBe(
+      "Settings: 2 of the stored values could not be used",
+    );
+  });
+
+  it("names a refused read as a read failure, not a rejected value", () => {
+    expect(settingsNotice(["settings could not be read from storage"], true)).toBe(
+      READ_FAILURE_NOTICE,
+    );
+  });
 });
 
 describe("App", () => {
@@ -431,6 +461,99 @@ describe("App", () => {
 
     expect(screen.getByRole("region", { name: "Settings" })).toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "Queue" })).not.toBeInTheDocument();
+  });
+
+  it("reports stored settings that could not be used in the status bar", () => {
+    const storage = memoryStorage({ [SETTINGS_STORAGE_KEY]: "{ not json" });
+
+    render(<App settingsStorage={storage} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Settings: 1 of the stored values could not be used",
+    );
+  });
+
+  it("clears the settings notice once the user fixes the stored value", async () => {
+    const user = userEvent.setup();
+    const storage = memoryStorage({
+      [SETTINGS_STORAGE_KEY]: '{"confidenceThreshold":9}',
+    });
+    render(<App settingsStorage={storage} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Settings: 1 of the stored values could not be used",
+    );
+
+    act(() => {
+      navigate("settings");
+    });
+    const input = screen.getByLabelText("Confidence threshold");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    expect(screen.getByRole("status")).not.toHaveTextContent("could not be used");
+  });
+
+  it("clears the panel alert with the status notice", async () => {
+    const user = userEvent.setup();
+    const storage = memoryStorage({
+      [SETTINGS_STORAGE_KEY]: '{"confidenceThreshold":9}',
+    });
+    render(<App settingsStorage={storage} />);
+
+    act(() => {
+      navigate("settings");
+    });
+    const panel = screen.getByRole("region", { name: "Settings" });
+    expect(within(panel).getByRole("alert")).toHaveTextContent(
+      "Some stored settings could not be used",
+    );
+    expect(screen.getByRole("status")).toHaveTextContent("could not be used");
+
+    const input = screen.getByLabelText("Confidence threshold");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.getByRole("status")).not.toHaveTextContent("could not be used");
+  });
+
+  it("reads the store once per settings save", async () => {
+    const user = userEvent.setup();
+    const inner = memoryStorage();
+    let reads = 0;
+    const storage = {
+      getItem: (key: string) => {
+        reads += 1;
+        return inner.getItem(key);
+      },
+      setItem: (key: string, value: string) => {
+        inner.setItem(key, value);
+      },
+    };
+    render(<App settingsStorage={storage} />);
+    act(() => {
+      navigate("settings");
+    });
+    reads = 0;
+
+    await user.type(screen.getByLabelText("Creator ID"), "J");
+
+    expect(reads).toBe(1);
+  });
+
+  it("names a refused settings read in the status bar", () => {
+    const storage = {
+      getItem: () => {
+        throw new Error("read denied");
+      },
+      setItem: () => undefined,
+    };
+
+    render(<App settingsStorage={storage} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Settings could not be read from storage",
+    );
   });
 
   it("reports a missing endpoint in the status bar", async () => {
@@ -813,6 +936,31 @@ describe("App pipeline", () => {
     ]);
     expect(calls.filter((call) => call.path === "/predict").map((call) => call.body)).toEqual([
       { texts },
+    ]);
+  });
+
+  it("reads the settings when predict runs, not when the run started", async () => {
+    const { client, calls, release } = clientScanning(scanReply, { holdParse: true });
+    const user = userEvent.setup();
+    render(<App client={client} settingsStorage={memoryStorage()} />);
+    await user.click(screen.getByRole("button", { name: "Scan folder" }));
+    await within(screen.getByRole("region", { name: "Queue" })).findByText("a.wav");
+    await user.click(screen.getByRole("button", { name: "Transcribe" }));
+    await waitFor(() => {
+      expect(calls.filter((call) => call.path === "/parse")).toHaveLength(1);
+    });
+
+    act(() => {
+      navigate("settings");
+    });
+    await user.type(screen.getByLabelText("Creator ID"), "JE");
+    release();
+
+    await waitFor(() => {
+      expect(calls.filter((call) => call.path === "/predict")).toHaveLength(1);
+    });
+    expect(calls.filter((call) => call.path === "/predict").map((call) => call.body)).toEqual([
+      { texts: ["slate for /audio/a.wav", "slate for /audio/b.wav"], creator_id: "JE" },
     ]);
   });
 

@@ -6,6 +6,7 @@
  * file written by a newer build, hand-edited, or truncated must never stop the app
  * from starting.
  */
+import { DEFAULT_FILENAME_TEMPLATE, validateTemplate } from "./filename.ts";
 
 /** The settings the app runs with. */
 export interface Settings {
@@ -25,6 +26,10 @@ export interface Settings {
   readonly portOverride: number | null;
   /** Whether anonymous usage counts may be sent. */
   readonly telemetryEnabled: boolean;
+  /** Where renamed or copied files are written, or `null` to rename in place. */
+  readonly outputDestination: string | null;
+  /** The template a filename is built from. */
+  readonly filenameTemplate: string;
 }
 
 /** The settings a fresh install uses. */
@@ -37,6 +42,8 @@ export const DEFAULT_SETTINGS: Settings = {
   sttModel: "base.en",
   portOverride: null,
   telemetryEnabled: false,
+  outputDestination: null,
+  filenameTemplate: DEFAULT_FILENAME_TEMPLATE,
 };
 
 /** The longest creator or source ID accepted, in characters. */
@@ -119,6 +126,31 @@ export function validateField<K extends keyof Settings>(
       }
       return { value: value as Settings[K], problem: null };
     }
+    case "outputDestination": {
+      if (value === null) {
+        return { value: null as Settings[K], problem: null };
+      }
+      const text = trimmed(value);
+      if (text === undefined || text.length === 0) {
+        return {
+          value: fallback,
+          problem: "outputDestination must be null or a non-empty string",
+        };
+      }
+      return { value: text as Settings[K], problem: null };
+    }
+    case "filenameTemplate": {
+      if (typeof value !== "string" || value.trim().length === 0) {
+        return { value: fallback, problem: "filenameTemplate must not be empty" };
+      }
+      // The template is validated untrimmed so its own "cannot start or end with a space"
+      // rule reaches the user instead of being silently repaired here.
+      const verdict = validateTemplate(value);
+      if (!verdict.ok) {
+        return { value: fallback, problem: verdict.reason };
+      }
+      return { value: value as Settings[K], problem: null };
+    }
     default: {
       const unreachable: never = key;
       throw new Error(`unhandled settings key: ${String(unreachable)}`);
@@ -136,6 +168,8 @@ export const SETTINGS_KEYS: readonly (keyof Settings)[] = [
   "sttModel",
   "portOverride",
   "telemetryEnabled",
+  "outputDestination",
+  "filenameTemplate",
 ];
 
 /**

@@ -1,6 +1,19 @@
 import { describe, expect, it } from "vitest";
 
-import { NONE, buildFilename, parseFilename, validateFilename } from "./filename.ts";
+import {
+  DEFAULT_FILENAME_TEMPLATE,
+  FILENAME_TOKENS,
+  NONE,
+  TEMPLATE_SHAPE_REASON,
+  USER_DATA_TOKEN_REASON,
+  buildFilename,
+  expandTemplate,
+  filenameFromSettings,
+  isFilenameToken,
+  parseFilename,
+  validateFilename,
+  validateTemplate,
+} from "./filename.ts";
 
 describe("buildFilename", () => {
   it("joins the four fields with underscores", () => {
@@ -107,5 +120,214 @@ describe("validateFilename", () => {
 
   it("skips the taxonomy check when no taxonomy is loaded", () => {
     expect(validateFilename("NOPE_Door Creak_NONE_NONE", new Set())).toEqual({ ok: true });
+  });
+});
+
+describe("FILENAME_TOKENS", () => {
+  it("lists the five tokens once each", () => {
+    expect([...FILENAME_TOKENS]).toEqual(["catId", "fxName", "creator", "source", "userData"]);
+    expect(new Set(FILENAME_TOKENS).size).toBe(FILENAME_TOKENS.length);
+  });
+
+  it("builds the UCS shape from the default template", () => {
+    expect(DEFAULT_FILENAME_TEMPLATE).toBe("{catId}_{fxName}_{creator}_{source}");
+  });
+});
+
+describe("isFilenameToken", () => {
+  it.each([...FILENAME_TOKENS])("accepts %s", (token) => {
+    expect(isFilenameToken(token)).toBe(true);
+  });
+
+  it("rejects an unknown name", () => {
+    expect(isFilenameToken("nope")).toBe(false);
+  });
+
+  it("rejects a differently cased name", () => {
+    expect(isFilenameToken("catid")).toBe(false);
+  });
+
+  it("rejects the empty string", () => {
+    expect(isFilenameToken("")).toBe(false);
+  });
+});
+
+describe("validateTemplate", () => {
+  it("accepts the UCS shape", () => {
+    expect(validateTemplate(DEFAULT_FILENAME_TEMPLATE)).toEqual({ ok: true });
+  });
+
+  it("rejects the user data token until T025 lands", () => {
+    expect(validateTemplate("{catId}_{fxName}_{creator}_{source}_{userData}")).toMatchObject({
+      reason: USER_DATA_TOKEN_REASON,
+    });
+  });
+
+  it("rejects an empty template", () => {
+    expect(validateTemplate("")).toMatchObject({ reason: "A filename template cannot be empty." });
+  });
+
+  it("rejects a template with surrounding spaces", () => {
+    expect(validateTemplate(" {catId}")).toMatchObject({
+      reason: "A filename template cannot start or end with a space.",
+    });
+  });
+
+  it.each(["\\", "/", ":", "*", "?", '"', "<", ">", "|"])(
+    "rejects the reserved character %s",
+    (character) => {
+      expect(validateTemplate(`{catId}${character}{fxName}`).ok).toBe(false);
+    },
+  );
+
+  it("rejects a template with no token", () => {
+    expect(validateTemplate("DOORCreak_Door Creak")).toMatchObject({
+      reason: "A filename template needs at least one token.",
+    });
+  });
+
+  it("rejects an unclosed brace", () => {
+    expect(validateTemplate("{catId}_{fxName")).toMatchObject({
+      reason: "A filename template has an unclosed brace.",
+    });
+  });
+
+  it("rejects a stray closing brace", () => {
+    expect(validateTemplate("{catId}}")).toMatchObject({
+      reason: "A filename template has an unclosed brace.",
+    });
+  });
+
+  it("rejects an unknown token", () => {
+    expect(validateTemplate("{catId}_{nope}")).toMatchObject({
+      reason: '"nope" is not a filename token.',
+    });
+  });
+
+  it("rejects an empty token", () => {
+    expect(validateTemplate("{catId}_{}")).toMatchObject({
+      reason: '"" is not a filename token.',
+    });
+  });
+
+  it("rejects a template that drops a UCS field", () => {
+    expect(validateTemplate("{catId}_{fxName}")).toMatchObject({
+      reason: TEMPLATE_SHAPE_REASON,
+    });
+  });
+
+  it("rejects a template with a single token", () => {
+    expect(validateTemplate("{fxName}")).toMatchObject({ reason: TEMPLATE_SHAPE_REASON });
+  });
+
+  it("rejects a template whose fields are out of order", () => {
+    expect(validateTemplate("{fxName}_{catId}_{creator}_{source}")).toMatchObject({
+      reason: TEMPLATE_SHAPE_REASON,
+    });
+  });
+
+  it("rejects a template that separates the fields with anything but an underscore", () => {
+    expect(validateTemplate("{catId}-{fxName}-{creator}-{source}")).toMatchObject({
+      reason: TEMPLATE_SHAPE_REASON,
+    });
+  });
+
+  it("rejects a template with a literal prefix", () => {
+    expect(validateTemplate("take_{catId}_{fxName}_{creator}_{source}")).toMatchObject({
+      reason: TEMPLATE_SHAPE_REASON,
+    });
+  });
+});
+
+describe("template round-trip", () => {
+  const candidates = [
+    DEFAULT_FILENAME_TEMPLATE,
+    "{catId}_{fxName}_{creator}_{source}_{userData}",
+    "{catId}_{fxName}",
+    "{fxName}",
+    "{catId}-{fxName}-{creator}-{source}",
+    "{catId}_{fxName}_{creator}_{source}_{catId}",
+  ];
+
+  it("accepts only the UCS shape", () => {
+    const accepted = candidates.filter((template) => validateTemplate(template).ok);
+
+    expect(accepted).toEqual([DEFAULT_FILENAME_TEMPLATE]);
+  });
+
+  it.each(candidates.filter((template) => validateTemplate(template).ok))(
+    "builds a name the validator accepts and the parser reads back for %s",
+    (template) => {
+      const defaults = { creator: "JE", source: "LIB", template };
+
+      const name = filenameFromSettings({ catId: "DOORCreak", fxName: "Door Creak" }, defaults);
+
+      expect(validateFilename(name)).toEqual({ ok: true });
+      expect(parseFilename(name)).toMatchObject({
+        catId: "DOORCreak",
+        fxName: "Door Creak",
+        userCategory: "JE",
+        vendorCategory: "LIB",
+      });
+    },
+  );
+});
+
+describe("expandTemplate", () => {
+  const values = {
+    catId: "DOORCreak",
+    fxName: "Door Creak",
+    creator: "JE",
+    source: "LIB",
+    userData: "MKH416",
+  };
+
+  it("expands every token", () => {
+    const template = FILENAME_TOKENS.map((token) => `{${token}}`).join("_");
+
+    expect(expandTemplate(template, values)).toBe("DOORCreak_Door Creak_JE_LIB_MKH416");
+  });
+
+  it("expands the default template", () => {
+    expect(expandTemplate(DEFAULT_FILENAME_TEMPLATE, values)).toBe("DOORCreak_Door Creak_JE_LIB");
+  });
+
+  it("expands a missing user data to nothing", () => {
+    expect(expandTemplate("{catId}_{userData}", { ...values, userData: undefined })).toBe(
+      "DOORCreak_",
+    );
+  });
+
+  it("leaves an unknown token as written", () => {
+    expect(expandTemplate("{catId}_{nope}", values)).toBe("DOORCreak_{nope}");
+  });
+
+  it("leaves an unclosed brace as written", () => {
+    expect(expandTemplate("{catId}_{fxName", values)).toBe("DOORCreak_{fxName");
+  });
+});
+
+describe("filenameFromSettings", () => {
+  const defaults = { creator: "JE", source: "LIB", template: DEFAULT_FILENAME_TEMPLATE };
+
+  it("uses the default creator and source", () => {
+    expect(filenameFromSettings({ catId: "DOORCreak", fxName: "Door Creak" }, defaults)).toBe(
+      "DOORCreak_Door Creak_JE_LIB",
+    );
+  });
+
+  it("writes NONE for an empty creator and source", () => {
+    expect(
+      filenameFromSettings(
+        { catId: "DOORCreak", fxName: "Door Creak" },
+        { creator: "", source: "  ", template: DEFAULT_FILENAME_TEMPLATE },
+      ),
+    ).toBe("DOORCreak_Door Creak_NONE_NONE");
+  });
+
+  it("produces a name the validator accepts", () => {
+    const name = filenameFromSettings({ catId: "DOORCreak", fxName: "Door Creak" }, defaults);
+
+    expect(validateFilename(name)).toEqual({ ok: true });
   });
 });
