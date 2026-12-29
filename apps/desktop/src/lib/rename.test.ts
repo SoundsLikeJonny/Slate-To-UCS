@@ -1,16 +1,23 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  UNDO_BLOCKED,
+  WOULD_OVERWRITE,
   applyEdits,
+  applyRequest,
+  appliedSentence,
   blockedGroups,
   commonDirectory,
+  createdStamp,
   nameDiff,
   parentDirectory,
   planRequest,
+  renameFailure,
   renameRequests,
   renameRows,
   skipLabel,
   summarisePlan,
+  undoneSentence,
   unpredictedCount,
   withEdit,
   type RenameEdit,
@@ -615,5 +622,138 @@ describe("summarisePlan", () => {
 
     expect(summary.actionable).toBe(1);
     expect(summary.blocked).toBe(1);
+  });
+});
+
+describe("createdStamp", () => {
+  it("renders an ISO-8601 UTC second, the shape the CLI writes", () => {
+    expect(createdStamp(new Date("2026-12-28T10:11:12.345Z"))).toBe("2026-12-28T10:11:12Z");
+  });
+
+  it("keeps the UTC day across a local offset", () => {
+    expect(createdStamp(new Date("2026-01-01T00:00:00Z"))).toBe("2026-01-01T00:00:00Z");
+  });
+});
+
+describe("applyRequest", () => {
+  it("carries the included rows, the stamp and the subfolder flag", () => {
+    const rows: RenameRow[] = [
+      {
+        id: "/slates/a.wav",
+        fileName: "a.wav",
+        included: true,
+        name: "x.wav",
+        verdict: { ok: true },
+      },
+      {
+        id: "/slates/b.wav",
+        fileName: "b.wav",
+        included: false,
+        name: "y.wav",
+        verdict: { ok: true },
+      },
+    ];
+
+    const request = applyRequest("/slates", rows, "2026-12-28T10:00:00Z", true);
+
+    expect(request).toEqual({
+      directory: "/slates",
+      requests: [{ from: "/slates/a.wav", to: "x.wav" }],
+      created: "2026-12-28T10:00:00Z",
+      allow_subfolders: true,
+    });
+  });
+
+  it("refuses a subfolder by default", () => {
+    const rows = renameRows([row()], defaults());
+
+    const request = applyRequest("/slates", rows, "t");
+
+    expect(request.allow_subfolders).toBe(false);
+  });
+});
+
+describe("appliedSentence", () => {
+  it("names both counts when a row was blocked", () => {
+    expect(appliedSentence({ renamed: 2, blocked: 1, journal: "/j" })).toBe(
+      "Renamed 2 files, 1 blocked.",
+    );
+  });
+
+  it("uses the singular for one renamed file", () => {
+    expect(appliedSentence({ renamed: 1, blocked: 0, journal: "/j" })).toBe("Renamed 1 file.");
+  });
+
+  it("says nothing was renamed", () => {
+    expect(appliedSentence({ renamed: 0, blocked: 2, journal: "" })).toBe(
+      "Renamed 0 files, 2 blocked.",
+    );
+  });
+});
+
+describe("undoneSentence", () => {
+  it("names the restored count", () => {
+    expect(undoneSentence({ restored: 2, already_restored: 0 })).toBe("Restored 2 names.");
+  });
+
+  it("uses the singular for one restored name", () => {
+    expect(undoneSentence({ restored: 1, already_restored: 0 })).toBe("Restored 1 name.");
+  });
+
+  it("says nothing was left to restore on a second undo", () => {
+    expect(undoneSentence({ restored: 0, already_restored: 3 })).toBe(
+      "Nothing to restore: 3 names were already back.",
+    );
+  });
+
+  it("names both counts when some were already back", () => {
+    expect(undoneSentence({ restored: 1, already_restored: 2 })).toBe(
+      "Restored 1 name; 2 were already back.",
+    );
+  });
+
+  it("says nothing was left to restore on an empty journal", () => {
+    expect(undoneSentence({ restored: 0, already_restored: 0 })).toBe("Nothing to restore.");
+  });
+});
+
+describe("renameFailure", () => {
+  it("names a refused overwrite", () => {
+    const failure = renameFailure(
+      new Error("/slates/x.wav already exists; refusing to overwrite"),
+      "apply",
+    );
+
+    expect(failure.kind).toBe("would_overwrite");
+    expect(failure.sentence).toContain(WOULD_OVERWRITE);
+    expect(failure.sentence).toContain("/slates/x.wav");
+  });
+
+  it("names a blocked undo", () => {
+    const failure = renameFailure(
+      new Error("cannot restore /slates/a.wav: it already exists"),
+      "undo",
+    );
+
+    expect(failure.kind).toBe("undo_blocked");
+    expect(failure.sentence).toContain(UNDO_BLOCKED);
+  });
+
+  it("reports an apply failure as a stop partway", () => {
+    const failure = renameFailure(new Error("the disk is full"), "apply");
+
+    expect(failure.kind).toBe("other");
+    expect(failure.sentence).toBe("The rename stopped partway: the disk is full");
+  });
+
+  it("reports an undo failure as a failed undo", () => {
+    const failure = renameFailure(new Error("the journal is gone"), "undo");
+
+    expect(failure.kind).toBe("other");
+    expect(failure.sentence).toBe("The undo failed: the journal is gone");
+  });
+
+  it("reads a value that is not an Error", () => {
+    expect(renameFailure("boom", "apply").sentence).toBe("The rename stopped partway: boom");
   });
 });

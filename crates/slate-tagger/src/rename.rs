@@ -142,6 +142,26 @@ mod tests {
         out
     }
 
+    /// Every file name and its bytes, sorted by the name's bytes, so a comparison does not
+    /// depend on the order the filesystem lists them in.
+    fn entries(dir: &Path) -> Vec<(std::ffi::OsString, Vec<u8>)> {
+        let mut out: Vec<(std::ffi::OsString, Vec<u8>)> = std::fs::read_dir(dir)
+            .expect("read dir")
+            .flatten()
+            .filter(|e| {
+                !e.file_name()
+                    .to_string_lossy()
+                    .starts_with(crate::JOURNAL_PREFIX)
+            })
+            .map(|e| {
+                let bytes = std::fs::read(e.path()).expect("read");
+                (e.file_name(), bytes)
+            })
+            .collect();
+        out.sort_by(|a, b| a.0.as_encoded_bytes().cmp(b.0.as_encoded_bytes()));
+        out
+    }
+
     fn plan_for(dir: &Path, pairs: &[(&str, &str)]) -> Plan {
         let requests: Vec<RenameRequest> = pairs
             .iter()
@@ -242,6 +262,28 @@ mod tests {
             std::fs::read(dir.path().join("a.wav")).expect("read"),
             b"a.wav"
         );
+    }
+
+    #[test]
+    fn apply_then_undo_restores_names_and_contents_byte_for_byte() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let contents: [(&str, &[u8]); 2] = [
+            ("a.wav", b"\x00\x01\xfe\xffRIFF"),
+            ("b.wav", b"not a wave at all\x00"),
+        ];
+        for (name, bytes) in contents {
+            std::fs::write(dir.path().join(name), bytes).expect("write");
+        }
+        let before = entries(dir.path());
+        let plan = plan_for(dir.path(), &[("a.wav", "x.wav"), ("b.wav", "y.wav")]);
+
+        let outcome = apply(&plan, "t").expect("apply");
+        undo(&outcome.journal_path).expect("undo");
+
+        assert_eq!(entries(dir.path()), before);
+        for (name, bytes) in contents {
+            assert_eq!(std::fs::read(dir.path().join(name)).expect("read"), bytes);
+        }
     }
 
     #[test]

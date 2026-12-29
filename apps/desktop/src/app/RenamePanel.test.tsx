@@ -2,7 +2,14 @@ import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { RenamePanel, NO_FOLDER, SPANS_FOLDERS, planRenamesOverIpc } from "./RenamePanel.tsx";
+import {
+  RenamePanel,
+  NO_FOLDER,
+  SPANS_FOLDERS,
+  applyRenamesOverIpc,
+  planRenamesOverIpc,
+  undoRenamesOverIpc,
+} from "./RenamePanel.tsx";
 import { ipcFetch } from "../lib/ipc.ts";
 import { DEFAULT_SETTINGS, type Settings } from "../lib/settings.ts";
 import {
@@ -11,8 +18,20 @@ import {
   type SettingsStorage,
 } from "../lib/settings-store.ts";
 import type { ReviewRow } from "../lib/queue.ts";
-import type { Prediction, RenamePlanEntry, RenamePlanReply } from "../lib/schema.ts";
-import type { RenamePlanRequest } from "../lib/rename.ts";
+import type {
+  Prediction,
+  RenameApplyReply,
+  RenamePlanEntry,
+  RenamePlanReply,
+  RenameUndoReply,
+} from "../lib/schema.ts";
+import {
+  PARTIAL_FAILURE,
+  UNDO_BLOCKED,
+  WOULD_OVERWRITE,
+  type RenameApplyRequest,
+  type RenamePlanRequest,
+} from "../lib/rename.ts";
 
 const holder = vi.hoisted(() => ({
   realIpcFetch: null as null | typeof import("../lib/ipc.ts").ipcFetch,
@@ -545,7 +564,7 @@ describe("RenamePanel", () => {
     expect(plan).not.toHaveBeenCalled();
   });
 
-  it("has no apply control", async () => {
+  it("offers an apply control once the plan is ready", async () => {
     render(
       <RenamePanel
         rows={[row()]}
@@ -555,7 +574,7 @@ describe("RenamePanel", () => {
     );
 
     await settled();
-    expect(screen.queryByRole("button", { name: /apply/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Apply 1 rename" })).toBeEnabled();
   });
 
   it("says the preview is a dry run", async () => {
@@ -655,5 +674,341 @@ describe("planRenamesOverIpc", () => {
     bridge(vi.fn(async () => ({ directory: "/slates" })));
 
     await expect(planRenamesOverIpc(request)).rejects.toMatchObject({ kind: "schema" });
+  });
+});
+
+describe("RenamePanel apply", () => {
+  const CREATED = "2026-12-28T10:00:00Z";
+
+  /** A clock the test controls, so the `created` stamp is fixed. */
+  function clock(): Date {
+    return new Date(CREATED);
+  }
+
+  /** An applier that answers `outcome` and records every request it was given. */
+  function applier(outcome: RenameApplyReply) {
+    return vi.fn(async (_request: RenameApplyRequest) => outcome);
+  }
+
+  /** An undoer that answers each outcome in turn. */
+  function undoer(...outcomes: RenameUndoReply[]) {
+    const undo = vi.fn<(journal: string) => Promise<RenameUndoReply>>();
+    for (const outcome of outcomes) {
+      undo.mockResolvedValueOnce(outcome);
+    }
+    return undo;
+  }
+
+  function applied(overrides: Partial<RenameApplyReply> = {}): RenameApplyReply {
+    return {
+      renamed: 1,
+      blocked: 0,
+      journal: "/slates/slate-undo-2026-12-28T10-00-00Z.json",
+      ...overrides,
+    };
+  }
+
+  function undone(overrides: Partial<RenameUndoReply> = {}): RenameUndoReply {
+    return { restored: 1, already_restored: 0, ...overrides };
+  }
+
+  /** Render the panel with a fixed clock and the injected apply and undo calls. */
+  function renderPanel(options: {
+    readonly rows?: readonly ReviewRow[];
+    readonly plan?: RenamePlanReply;
+    readonly apply?: ReturnType<typeof applier>;
+    readonly undo?: ReturnType<typeof undoer>;
+  }) {
+    return render(
+      <RenamePanel
+        rows={options.rows ?? [row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={recording(options.plan ?? reply([entry()]))}
+        apply={options.apply ?? applier(applied())}
+        undo={options.undo ?? undoer(undone())}
+        now={clock}
+      />,
+    );
+  }
+
+  it("sends the included rows, the created stamp and the subfolder flag", async () => {
+    const user = userEvent.setup();
+    const apply = applier(applied());
+    renderPanel({ apply });
+    await settled();
+
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply).toHaveBeenCalledWith({
+      directory: "/slates",
+      requests: [
+        {
+          from: "/slates/take-01.wav",
+          to: "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
+        },
+      ],
+      created: CREATED,
+      allow_subfolders: false,
+    });
+  });
+
+  it("disables apply while nothing is actionable", async () => {
+    const blocked = entry({ skip: "too_long", reason: "name is 300 bytes, over the limit" });
+    renderPanel({ plan: reply([blocked]) });
+
+    expect(await screen.findByRole("button", { name: "Apply 0 renames" })).toBeDisabled();
+  });
+
+  it("disables apply while the plan is in flight", async () => {
+    const pending = deferred<RenamePlanReply>();
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={vi.fn(() => pending.promise)}
+        apply={applier(applied())}
+        undo={undoer(undone())}
+        now={clock}
+      />,
+    );
+
+    expect(await screen.findByRole("button", { name: "Apply 1 rename" })).toBeDisabled();
+
+    await act(async () => {
+      pending.resolve(reply([entry()]));
+      await Promise.resolve();
+    });
+    await settled();
+    expect(screen.getByRole("button", { name: "Apply 1 rename" })).toBeEnabled();
+  });
+
+  it("disables apply while it is applying", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<RenameApplyReply>();
+    renderPanel({ apply: vi.fn(() => pending.promise) });
+    await settled();
+
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    expect(screen.getByRole("button", { name: "Apply 1 rename" })).toBeDisabled();
+    expect(screen.getByRole("status")).toHaveTextContent("Applying");
+
+    await act(async () => {
+      pending.resolve(applied());
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("Renamed 1 file.")).toBeInTheDocument();
+  });
+
+  it("reports how many were renamed and how many were blocked", async () => {
+    const user = userEvent.setup();
+    const blocked = entry({
+      from: "/slates/take-02.wav",
+      to: "/slates/take-02_NONE_NONE.wav",
+      skip: "collision_with_existing",
+      reason: "/slates/take-02_NONE_NONE.wav already exists",
+    });
+    renderPanel({
+      rows: [row(), row({ id: "/slates/take-02.wav", fileName: "take-02.wav" })],
+      plan: reply([entry(), blocked]),
+      apply: applier(applied({ blocked: 1 })),
+    });
+    await settled();
+
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    expect(await screen.findByText("Renamed 1 file, 1 blocked.")).toBeInTheDocument();
+    expect(screen.getByText("take-02.wav", { selector: "span.rename__result-name" })).toBeVisible();
+    expect(
+      screen.getByText("/slates/take-02_NONE_NONE.wav already exists", {
+        selector: "span.rename__result-reason",
+      }),
+    ).toBeVisible();
+  });
+
+  it("reports a partial failure as partial", async () => {
+    const user = userEvent.setup();
+    const apply = vi.fn(async (_request: RenameApplyRequest): Promise<RenameApplyReply> => {
+      throw new Error("the disk is full");
+    });
+    renderPanel({ apply });
+    await settled();
+
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("The rename stopped partway: the disk is full");
+    expect(alert).toHaveTextContent(PARTIAL_FAILURE);
+    expect(screen.queryByText(/^Renamed /)).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("renders a refused overwrite as its own sentence", async () => {
+    const user = userEvent.setup();
+    const apply = vi.fn(async (_request: RenameApplyRequest): Promise<RenameApplyReply> => {
+      throw new Error("/slates/x.wav already exists; refusing to overwrite");
+    });
+    renderPanel({ apply });
+    await settled();
+
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(WOULD_OVERWRITE);
+  });
+
+  it("offers no undo when nothing was renamed", async () => {
+    const user = userEvent.setup();
+    renderPanel({ apply: applier(applied({ renamed: 0, blocked: 1, journal: "" })) });
+    await settled();
+
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    expect(await screen.findByText("Renamed 0 files, 1 blocked.")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Undo" })).not.toBeInTheDocument();
+  });
+
+  it("undoes with the journal and shows the counts", async () => {
+    const user = userEvent.setup();
+    const undo = undoer(undone({ restored: 2, already_restored: 0 }));
+    renderPanel({ apply: applier(applied({ renamed: 2 })), undo });
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+
+    await waitFor(() => expect(undo).toHaveBeenCalledTimes(1));
+    expect(undo).toHaveBeenCalledWith("/slates/slate-undo-2026-12-28T10-00-00Z.json");
+    expect(await screen.findByText("Restored 2 names.")).toBeInTheDocument();
+  });
+
+  it("undoes twice safely and says nothing was left to restore", async () => {
+    const user = userEvent.setup();
+    const undo = undoer(undone(), undone({ restored: 0, already_restored: 1 }));
+    renderPanel({ undo });
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    await screen.findByText("Restored 1 name.");
+
+    await user.click(screen.getByRole("button", { name: "Undo" }));
+
+    expect(await screen.findByText("Nothing to restore: 1 name was already back.")).toBeVisible();
+    expect(undo).toHaveBeenCalledTimes(2);
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("renders a blocked undo as its own sentence", async () => {
+    const user = userEvent.setup();
+    const undo = vi.fn(async (_journal: string): Promise<RenameUndoReply> => {
+      throw new Error("cannot restore /slates/a.wav: it already exists");
+    });
+    renderPanel({ undo });
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(UNDO_BLOCKED);
+  });
+
+  it("carries the subfolder opt-in into the plan and the apply", async () => {
+    const user = userEvent.setup();
+    const plan = recording(reply([entry()]));
+    const apply = applier(applied());
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={plan}
+        apply={apply}
+        undo={undoer(undone())}
+        now={clock}
+      />,
+    );
+    await settled();
+    expect(plan.mock.calls[0]?.[0].allow_subfolders).toBe(false);
+
+    await user.click(
+      screen.getByRole("checkbox", { name: "Allow names that contain a folder" }),
+    );
+
+    await waitFor(() =>
+      expect(plan).toHaveBeenLastCalledWith(expect.objectContaining({ allow_subfolders: true })),
+    );
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply.mock.calls[0]?.[0].allow_subfolders).toBe(true);
+  });
+});
+
+describe("applyRenamesOverIpc", () => {
+  const request: RenameApplyRequest = {
+    directory: "/slates",
+    requests: [{ from: "/slates/take-01.wav", to: "DOORCreak_x_NONE_NONE.wav" }],
+    created: "2026-12-28T10:00:00Z",
+    allow_subfolders: false,
+  };
+
+  it("posts the request to the rename apply route and returns the reply", async () => {
+    const invoke = vi.fn(async () => ({ renamed: 1, blocked: 0, journal: "/slates/j.json" }));
+    bridge(invoke);
+
+    const outcome = await applyRenamesOverIpc(request);
+
+    expect(outcome).toEqual({ renamed: 1, blocked: 0, journal: "/slates/j.json" });
+    expect(vi.mocked(ipcFetch)).toHaveBeenCalledWith(
+      "ipc://engine/rename/apply",
+      expect.objectContaining({ method: "POST", body: JSON.stringify(request) }),
+    );
+    expect(invoke).toHaveBeenCalledWith("rename_apply", {
+      directory: "/slates",
+      requests: request.requests,
+      created: "2026-12-28T10:00:00Z",
+      allowSubfolders: false,
+    });
+  });
+
+  it("reports the message a refused call carries", async () => {
+    bridge(vi.fn(async () => ({ renamed: 0, blocked: 0, journal: "" })));
+
+    await expect(
+      applyRenamesOverIpc({ ...request, created: undefined as unknown as string }),
+    ).rejects.toThrow("the rename apply body has no created");
+  });
+
+  it("reports a reply that does not match the contract as a schema failure", async () => {
+    bridge(vi.fn(async () => ({ renamed: 1 })));
+
+    await expect(applyRenamesOverIpc(request)).rejects.toMatchObject({ kind: "schema" });
+  });
+});
+
+describe("undoRenamesOverIpc", () => {
+  it("posts the journal to the rename undo route and returns the reply", async () => {
+    const invoke = vi.fn(async () => ({ restored: 2, already_restored: 0 }));
+    bridge(invoke);
+
+    const outcome = await undoRenamesOverIpc("/slates/j.json");
+
+    expect(outcome).toEqual({ restored: 2, already_restored: 0 });
+    expect(vi.mocked(ipcFetch)).toHaveBeenCalledWith(
+      "ipc://engine/rename/undo",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ journal: "/slates/j.json" }),
+      }),
+    );
+    expect(invoke).toHaveBeenCalledWith("rename_undo", { journal: "/slates/j.json" });
+  });
+
+  it("reports the message a refused call carries", async () => {
+    bridge(vi.fn(async () => ({ restored: 0, already_restored: 0 })));
+
+    await expect(undoRenamesOverIpc("  ")).rejects.toThrow(
+      "the rename undo body has no journal",
+    );
   });
 });
