@@ -464,7 +464,8 @@ mod tests {
         assert_eq!(names(dir.path()), vec!["a.wav"]);
     }
 
-    #[cfg(unix)]
+    // macOS refuses a non-UTF-8 file name with EILSEQ, so the input cannot exist there.
+    #[cfg(target_os = "linux")]
     #[test]
     fn apply_refuses_a_plan_with_a_non_utf8_name() {
         use std::os::unix::ffi::OsStrExt;

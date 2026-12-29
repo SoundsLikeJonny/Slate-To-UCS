@@ -605,7 +605,8 @@ mod tests {
         assert_eq!(plan.entries[0].skip, Some(SkipReason::TooLong(5)));
     }
 
-    #[cfg(unix)]
+    // macOS refuses a non-UTF-8 file name with EILSEQ, so the input cannot exist there.
+    #[cfg(target_os = "linux")]
     #[test]
     fn a_non_utf8_source_name_is_refused() {
         use std::os::unix::ffi::OsStrExt;
