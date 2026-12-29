@@ -16,7 +16,12 @@ import {
   type FilenameVerdict,
 } from "./filename.ts";
 import { effectiveCatId, type ReviewRow } from "./queue.ts";
-import type { RenamePlanEntry, RenamePlanReply } from "./schema.ts";
+import type {
+  RenameApplyReply,
+  RenamePlanEntry,
+  RenamePlanReply,
+  RenameUndoReply,
+} from "./schema.ts";
 
 /** One `{from, to}` pair, the shape `POST /rename/plan` takes. */
 export interface RenameRequest {
@@ -32,12 +37,30 @@ export interface RenamePlanRequest {
   readonly directory: string;
   /** One request per included row, in preview order. */
   readonly requests: readonly RenameRequest[];
-  /** Whether a desired name may contain a subdirectory. T022 never allows one. */
+  /** Whether a desired name may contain a subdirectory. */
+  readonly allow_subfolders: boolean;
+}
+
+/** The body `POST /rename/apply` takes. */
+export interface RenameApplyRequest {
+  /** The one folder the apply runs in. */
+  readonly directory: string;
+  /** One request per included row, in preview order. */
+  readonly requests: readonly RenameRequest[];
+  /** The stamp the journal is named and dated with. */
+  readonly created: string;
+  /** Whether a desired name may contain a subdirectory. */
   readonly allow_subfolders: boolean;
 }
 
 /** The call the panel makes to plan a dry run, injected so a test needs no IPC bridge. */
 export type RenamePlanner = (request: RenamePlanRequest) => Promise<RenamePlanReply>;
+
+/** The call the panel makes to apply, injected so a test needs no IPC bridge. */
+export type RenameApplier = (request: RenameApplyRequest) => Promise<RenameApplyReply>;
+
+/** The call the panel makes to undo, injected so a test needs no IPC bridge. */
+export type RenameUndoer = (journal: string) => Promise<RenameUndoReply>;
 
 /** One row of the preview, as the user has left it. */
 export interface RenameRow {
@@ -115,6 +138,8 @@ const SKIP_LABELS: Readonly<Record<string, string>> = {
   collision_with_existing: "Name already exists",
   collision_within_plan: "Two rows want the same name",
   duplicate_source: "Same file twice",
+  no_file_name: "Path has no file name",
+  non_utf8_name: "File name is not valid UTF-8",
 };
 
 /**
@@ -143,6 +168,18 @@ export function parentDirectory(path: string): string | null {
   }
   const parent = path.slice(0, cut);
   return parent.endsWith(":") ? `${parent}\\` : parent;
+}
+
+/**
+ * The last segment of a path, which is the name the recordist sees.
+ *
+ * Both separators are read, for the same reason {@link parentDirectory} reads both: the
+ * queue holds paths from whichever platform the app runs on. A path that ends with a
+ * separator has no last segment and yields the empty string.
+ */
+export function baseName(path: string): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return cut < 0 ? path : path.slice(cut + 1);
 }
 
 /**
@@ -280,8 +317,154 @@ export function renameRequests(rows: readonly RenameRow[]): RenameRequest[] {
 export function planRequest(
   directory: string,
   rows: readonly RenameRow[],
+  allowSubfolders = false,
 ): RenamePlanRequest {
-  return { directory, requests: renameRequests(rows), allow_subfolders: false };
+  return {
+    directory,
+    requests: renameRequests(rows),
+    allow_subfolders: allowSubfolders,
+  };
+}
+
+/**
+ * The body `POST /rename/apply` takes for these rows.
+ *
+ * It carries the same requests the preview planned, so the apply cannot rename a row the
+ * recordist excluded or a name they did not see. The subfolder flag defaults to false, which
+ * is the tagger's default and the only value the preview ever sends without an opt-in.
+ */
+export function applyRequest(
+  directory: string,
+  rows: readonly RenameRow[],
+  created: string,
+  allowSubfolders = false,
+): RenameApplyRequest {
+  return { ...planRequest(directory, rows, allowSubfolders), created };
+}
+
+/**
+ * The stamp an apply writes into the journal, as `YYYY-MM-DDTHH:MM:SSZ`.
+ *
+ * It matches `format_utc` in `crates/slate-cli/src/cmd/tag.rs`, which is the shape the CLI
+ * writes, so a journal from the app and a journal from the CLI sort together and neither
+ * carries a sub-second part the other lacks. The value is UTC by definition, because
+ * `toISOString` renders UTC whatever the machine's offset is.
+ */
+export function createdStamp(now: Date): string {
+  return `${now.toISOString().slice(0, 19)}Z`;
+}
+
+/** `1 file` or `2 files`. */
+function files(count: number): string {
+  return count === 1 ? "file" : "files";
+}
+
+/** `1 name` or `2 names`. */
+function names(count: number): string {
+  return count === 1 ? "name" : "names";
+}
+
+/**
+ * What an apply did, as one sentence.
+ *
+ * The counts are the apply reply's own, not the preview's, because a file that appeared
+ * between the preview and the apply changes what the apply could do.
+ */
+export function appliedSentence(reply: RenameApplyReply): string {
+  const renamed = `Renamed ${reply.renamed} ${files(reply.renamed)}`;
+  return reply.blocked === 0 ? `${renamed}.` : `${renamed}, ${reply.blocked} blocked.`;
+}
+
+/**
+ * How many rows the apply blocked that the preview did not, as one sentence.
+ *
+ * The apply re-plans against the folder as it is now, so it can block a row the preview
+ * listed as ready. The count is the reply's total minus the rows the preview already
+ * blocked, so the sentence names only the rows the recordist has not seen.
+ */
+export function moreBlockedSentence(count: number): string {
+  return count === 1
+    ? "1 more row was blocked at apply time."
+    : `${count} more rows were blocked at apply time.`;
+}
+
+/**
+ * What an undo did, as one sentence.
+ *
+ * A second undo restores nothing and counts every entry as already back, which is a safe
+ * outcome rather than an error, so it gets its own sentence instead of a failure.
+ */
+export function undoneSentence(reply: RenameUndoReply): string {
+  const { restored, already_restored: already } = reply;
+  if (restored > 0 && already > 0) {
+    return `Restored ${restored} ${names(restored)}; ${already} were already back.`;
+  }
+  if (restored > 0) {
+    return `Restored ${restored} ${names(restored)}.`;
+  }
+  if (already > 0) {
+    return `Nothing to restore: ${already} ${names(already)} ${
+      already === 1 ? "was" : "were"
+    } already back.`;
+  }
+  return "Nothing to restore.";
+}
+
+/** The sentence shown when a refused rename would have overwritten a file. */
+export const WOULD_OVERWRITE = "A file already has that name, so nothing was overwritten.";
+
+/** The sentence shown when a refused undo would have overwritten a file. */
+export const UNDO_BLOCKED =
+  "A file already has the name that would be restored, so the undo stopped partway.";
+
+/** The sentence shown under a failed apply, because the reply carries no count. */
+export const PARTIAL_FAILURE =
+  "Some files may already be renamed; check the folder before you try again.";
+
+/** Which refusal a failure is, so the panel can show its own sentence. */
+export type RenameFailureKind = "would_overwrite" | "undo_blocked" | "other";
+
+/** A refused apply or undo, as the panel shows it. */
+export interface RenameFailure {
+  /** The refusal, or `other` for anything else. */
+  readonly kind: RenameFailureKind;
+  /** The sentence to show, which names the refusal when there is one. */
+  readonly sentence: string;
+}
+
+/**
+ * Read a refused apply or undo.
+ *
+ * The shell reports every tagger error with the kind `rename`, which reaches the UI
+ * unchanged, so the kind names the layer but cannot tell a refused overwrite from a full
+ * disk. The tagger's own message is the only discriminator, and
+ * `crates/slate-tagger/src/error.rs` pins both spellings in its tests. The undo wording is
+ * matched on both halves, because an apply failure carries a path and a path can hold any
+ * text. A failure that matches neither is reported as a stop partway, because
+ * `rename_apply` returns no count when it fails and the renames before the failure did
+ * happen.
+ */
+export function renameFailure(error: unknown, operation: "apply" | "undo"): RenameFailure {
+  const message = error instanceof Error ? error.message : String(error);
+  if (message.includes("refusing to overwrite")) {
+    return {
+      kind: "would_overwrite",
+      sentence: `${WOULD_OVERWRITE} The rename stopped partway: ${message}`,
+    };
+  }
+  if (message.includes("cannot restore ") && message.includes(": it already exists")) {
+    return {
+      kind: "undo_blocked",
+      sentence: `${UNDO_BLOCKED} ${message}`,
+    };
+  }
+  return {
+    kind: "other",
+    sentence:
+      operation === "apply"
+        ? `The rename stopped partway: ${message}`
+        : `The undo failed: ${message}`,
+  };
 }
 
 /**
@@ -316,6 +499,23 @@ export function nameDiff(from: string, to: string): NameDiff {
 }
 
 /**
+ * The entries the plan blocked, in the order it reported them.
+ *
+ * An entry carries a skip only when it will not be applied, so this is the one predicate
+ * that decides what "blocked" means for the summary, the groups and the applied result. The
+ * predicate narrows the skip to a string, so a caller reads the identifier without a second
+ * check.
+ */
+export function blockedEntries(
+  entries: readonly RenamePlanEntry[],
+): (RenamePlanEntry & { skip: string })[] {
+  return entries.filter(
+    (entry): entry is RenamePlanEntry & { skip: string } =>
+      entry.skip !== null && entry.skip !== undefined,
+  );
+}
+
+/**
  * Group the blocked entries by skip identifier, in the order the plan reported them.
  *
  * A group keeps every distinct reason, because one identifier can carry several: an invalid
@@ -324,11 +524,8 @@ export function nameDiff(from: string, to: string): NameDiff {
  */
 export function blockedGroups(entries: readonly RenamePlanEntry[]): BlockedGroup[] {
   const groups = new Map<string, { count: number; reasons: string[] }>();
-  for (const entry of entries) {
+  for (const entry of blockedEntries(entries)) {
     const skip = entry.skip;
-    if (skip === null || skip === undefined) {
-      continue;
-    }
     const reason = entry.reason ?? skip;
     const group = groups.get(skip);
     if (group === undefined) {
@@ -355,9 +552,7 @@ export function blockedGroups(entries: readonly RenamePlanEntry[]): BlockedGroup
  * cannot disagree with the rows the panel lists.
  */
 export function summarisePlan(reply: RenamePlanReply): RenameSummary {
-  const blocked = reply.entries.filter(
-    (entry) => entry.skip !== null && entry.skip !== undefined,
-  ).length;
+  const blocked = blockedEntries(reply.entries).length;
   return {
     actionable: reply.entries.length - blocked,
     blocked,

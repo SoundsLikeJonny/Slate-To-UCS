@@ -488,6 +488,17 @@ describe("RenamePlanEntrySchema", () => {
   it("rejects a row without a from", () => {
     expect(RenamePlanEntrySchema.safeParse({ to: "/slates/x.wav" }).success).toBe(false);
   });
+
+  it("rejects an empty skip identifier", () => {
+    const result = RenamePlanEntrySchema.safeParse({
+      from: "/slates/a.wav",
+      to: "/slates/b.wav",
+      skip: "",
+      reason: null,
+    });
+
+    expect(result.success).toBe(false);
+  });
 });
 
 describe("RenamePlanReplySchema", () => {

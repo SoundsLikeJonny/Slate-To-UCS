@@ -212,6 +212,11 @@ button {
   cursor: pointer;
 }
 
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
 /* ------------------------------------------------------------------ queue */
 
 .queue {
@@ -705,6 +710,51 @@ button {
 }
 
 .rename__reason {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.rename__apply {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-2);
+  padding: var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.rename__result {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-1);
+  padding: var(--space-2);
+  border-left: 3px solid var(--accent);
+  background: var(--bg-sunken);
+}
+
+.rename__result-blocked {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.rename__result-row {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.rename__result-name {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.rename__result-reason {
   color: var(--text-muted);
   overflow-wrap: anywhere;
 }
