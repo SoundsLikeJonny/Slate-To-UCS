@@ -7,6 +7,7 @@ import { EngineClient, type FetchLike } from "../lib/engine.ts";
 import { DEFAULT_FILENAME_TEMPLATE, filenameFromSettings } from "../lib/filename.ts";
 import { DEFAULT_SETTINGS, type Settings } from "../lib/settings.ts";
 import {
+  READ_FAILURE_NOTICE,
   SETTINGS_STORAGE_KEY,
   memoryStorage,
   saveSettings,
@@ -132,6 +133,38 @@ describe("SettingsPanel", () => {
     expect(screen.getByRole("alert")).toHaveTextContent(
       "confidenceThreshold must be a number from 0 to 1",
     );
+  });
+
+  it("clears the stored-problem alert once the user fixes the value", async () => {
+    const user = userEvent.setup();
+    const storage = memoryStorage({
+      [SETTINGS_STORAGE_KEY]: '{"confidenceThreshold":9}',
+    });
+    render(<SettingsPanel storage={storage} />);
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Some stored settings could not be used",
+    );
+
+    const input = screen.getByLabelText("Confidence threshold");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(stored(storage)["confidenceThreshold"]).toBe(0.7);
+  });
+
+  it("names a refused read as a read failure, not a rejected value", () => {
+    const storage: SettingsStorage = {
+      getItem: () => {
+        throw new Error("read denied");
+      },
+      setItem: () => undefined,
+    };
+
+    render(<SettingsPanel storage={storage} />);
+
+    expect(screen.getByRole("alert")).toHaveTextContent(READ_FAILURE_NOTICE);
+    expect(screen.getByRole("alert")).not.toHaveTextContent("could not be used");
   });
 
   it("persists a valid creator and reports it upward", async () => {

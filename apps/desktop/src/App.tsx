@@ -40,9 +40,11 @@ import {
 import type { Health, TaxonomyEntry } from "./lib/schema.ts";
 import type { Settings } from "./lib/settings.ts";
 import {
+  READ_FAILURE_NOTICE,
   browserStorage,
   loadSettings,
   predictOptions,
+  type LoadedSettings,
   type SettingsStorage,
 } from "./lib/settings-store.ts";
 
@@ -194,7 +196,7 @@ export function settingsNotice(
   problems: readonly string[],
   readFailed = false,
 ): string | null {
-  if (readFailed) return "Settings could not be read from storage";
+  if (readFailed) return READ_FAILURE_NOTICE;
   if (problems.length === 0) return null;
   return `Settings: ${problems.length} of the stored values could not be used`;
 }
@@ -249,11 +251,9 @@ export function App({
   // user changed a setting still predicts with the value the user sees now.
   const settingsRef = useRef<Settings>(loadedSettings.settings);
   // The stored problems are state, not a constant: a value the user fixes in Settings must
-  // clear the status-bar notice in the same session.
-  const [settingsProblems, setSettingsProblems] = useState<readonly string[]>(
-    loadedSettings.problems,
-  );
-  const [settingsReadFailed, setSettingsReadFailed] = useState(loadedSettings.readFailed);
+  // clear the status-bar notice in the same session. One state holds the whole read result,
+  // so the problems and the read-failure flag cannot disagree.
+  const [settingsState, setSettingsState] = useState<LoadedSettings>(loadedSettings);
   const cancelRef = useRef(false);
   // The table's latest rows, kept beside the state: a run's working copy goes stale the
   // moment another run writes to the table, so every merge reads the mirror instead.
@@ -512,16 +512,14 @@ export function App({
               storage={store}
               onSettingsChange={(next) => {
                 settingsRef.current = next;
-                const reread = loadSettings(store);
-                setSettingsProblems(reread.problems);
-                setSettingsReadFailed(reread.readFailed);
+                setSettingsState(loadSettings(store));
               }}
             />
           )}
         </div>
         <StatusBar
           status={status}
-          notice={settingsNotice(settingsProblems, settingsReadFailed)}
+          notice={settingsNotice(settingsState.problems, settingsState.readFailed)}
         />
       </div>
     </ErrorBoundary>

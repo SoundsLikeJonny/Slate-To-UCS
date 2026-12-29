@@ -13,9 +13,11 @@ import { useRef, useState } from "react";
 
 import { validateField, type Settings } from "../lib/settings.ts";
 import {
+  READ_FAILURE_NOTICE,
   browserStorage,
   loadSettings,
   saveSettings,
+  type LoadedSettings,
   type SettingsStorage,
 } from "../lib/settings-store.ts";
 
@@ -173,7 +175,10 @@ export function SettingsPanel({
   onSettingsChange,
 }: SettingsPanelProps): React.ReactElement {
   const [store] = useState<SettingsStorage>(() => storage ?? browserStorage());
-  const [loaded] = useState(() => loadSettings(store));
+  // The read result is state, not a constant: a value the user fixes here must clear the
+  // alert in this panel in the same session, and `commit` re-reads the same store the shell
+  // reads so the two surfaces cannot disagree.
+  const [loaded, setLoaded] = useState<LoadedSettings>(() => loadSettings(store));
   const [settings, setSettings] = useState<Settings>(loaded.settings);
   const [drafts, setDrafts] = useState<Drafts>(() => draftsFrom(loaded.settings));
   const [errors, setErrors] = useState<Errors>({});
@@ -187,6 +192,7 @@ export function SettingsPanel({
     setErrors((current) =>
       saved.ok ? without(current, "save") : { ...current, save: saved.problem },
     );
+    setLoaded(loadSettings(store));
     onSettingsChange?.(next);
   }
 
@@ -205,7 +211,11 @@ export function SettingsPanel({
   return (
     <section aria-label="Settings" className="settings" style={{ padding: "var(--space-4)" }}>
       <h2 className="settings__title">Settings</h2>
-      {loaded.problems.length > 0 && (
+      {loaded.readFailed ? (
+        <div className="field__error" role="alert">
+          <p>{READ_FAILURE_NOTICE}</p>
+        </div>
+      ) : loaded.problems.length > 0 ? (
         <div className="field__error" role="alert">
           <p>Some stored settings could not be used, so their defaults are shown:</p>
           <ul>
@@ -214,7 +224,7 @@ export function SettingsPanel({
             ))}
           </ul>
         </div>
-      )}
+      ) : null}
       <div className="settings__grid">
         {TEXT_FIELDS.map((field) => {
           const problem = errors[field.key];

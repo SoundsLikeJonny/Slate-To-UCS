@@ -19,7 +19,7 @@ import { EngineClient, EngineError, type FetchLike } from "./lib/engine.ts";
 import { IPC_ENDPOINT, ipcFetch } from "./lib/ipc.ts";
 import type { ReviewRow } from "./lib/queue.ts";
 import type { Prediction, TaxonomyEntry } from "./lib/schema.ts";
-import { SETTINGS_STORAGE_KEY, memoryStorage } from "./lib/settings-store.ts";
+import { READ_FAILURE_NOTICE, SETTINGS_STORAGE_KEY, memoryStorage } from "./lib/settings-store.ts";
 
 const health = {
   schema_version: 1,
@@ -430,7 +430,7 @@ describe("settingsNotice", () => {
 
   it("names a refused read as a read failure, not a rejected value", () => {
     expect(settingsNotice(["settings could not be read from storage"], true)).toBe(
-      "Settings could not be read from storage",
+      READ_FAILURE_NOTICE,
     );
   });
 });
@@ -490,6 +490,29 @@ describe("App", () => {
     await user.clear(input);
     await user.type(input, "0.7");
 
+    expect(screen.getByRole("status")).not.toHaveTextContent("could not be used");
+  });
+
+  it("clears the panel alert with the status notice", async () => {
+    const user = userEvent.setup();
+    const storage = memoryStorage({
+      [SETTINGS_STORAGE_KEY]: '{"confidenceThreshold":9}',
+    });
+    render(<App settingsStorage={storage} />);
+
+    act(() => {
+      navigate("settings");
+    });
+    const panel = screen.getByRole("region", { name: "Settings" });
+    expect(within(panel).getByRole("alert")).toHaveTextContent(
+      "Some stored settings could not be used",
+    );
+
+    const input = screen.getByLabelText("Confidence threshold");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).not.toHaveTextContent("could not be used");
   });
 
