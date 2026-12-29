@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { RenamePanel } from "./RenamePanel.tsx";
+import { RenamePanel, planRenamesOverIpc } from "./RenamePanel.tsx";
+import { ipcFetch } from "../lib/ipc.ts";
 import { DEFAULT_SETTINGS, type Settings } from "../lib/settings.ts";
 import {
   memoryStorage,
@@ -12,6 +13,11 @@ import {
 import type { ReviewRow } from "../lib/queue.ts";
 import type { Prediction, RenamePlanEntry, RenamePlanReply } from "../lib/schema.ts";
 import type { RenamePlanRequest } from "../lib/rename.ts";
+
+vi.mock("../lib/ipc.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../lib/ipc.ts")>();
+  return { ...actual, ipcFetch: vi.fn(actual.ipcFetch) };
+});
 
 function prediction(overrides: Partial<Prediction> = {}): Prediction {
   return {
@@ -52,7 +58,7 @@ function storageWith(settings: Partial<Settings> = {}): SettingsStorage {
 function entry(overrides: Partial<RenamePlanEntry> = {}): RenamePlanEntry {
   return {
     from: "/slates/take-01.wav",
-    to: "/slates/DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+    to: "/slates/DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
     skip: null,
     reason: null,
     ...overrides,
@@ -73,6 +79,25 @@ function reply(entries: readonly RenamePlanEntry[]): RenamePlanReply {
 function recording(plan: RenamePlanReply) {
   return vi.fn(async (_request: RenamePlanRequest) => plan);
 }
+
+/** Install a stub IPC bridge on the global the window would carry. */
+function bridge(invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>) {
+  (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
+}
+
+/** A promise a test settles by hand, so two replies can land out of order. */
+function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
+
+afterEach(() => {
+  delete (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__;
+  vi.mocked(ipcFetch).mockClear();
+});
 
 const CREATOR = "ThickAsThieves";
 const SOURCE = "MKH416";
@@ -108,7 +133,7 @@ describe("RenamePanel", () => {
     expect(screen.getByText("take-01.wav", { selector: "p" })).toBeInTheDocument();
     expect(
       await screen.findByDisplayValue(
-        "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+        "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
       ),
     ).toBeInTheDocument();
   });
@@ -116,16 +141,14 @@ describe("RenamePanel", () => {
   it("marks the changed part of the new name", async () => {
     render(
       <RenamePanel
-        rows={[row()]}
+        rows={[row({ fileName: "DOORCreak_Old_NONE_NONE.wav" })]}
         storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
         plan={recording(reply([entry()]))}
       />,
     );
 
     expect(
-      screen.getByText("DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416", {
-        selector: "mark",
-      }),
+      screen.getByText("Wooden Door Creak Slow_ThickAsThieves_MKH416", { selector: "mark" }),
     ).toBeInTheDocument();
     await settled();
   });
@@ -133,7 +156,7 @@ describe("RenamePanel", () => {
   it("shows a skip reason and a text label beside a blocked row", async () => {
     const blocked = entry({
       skip: "collision_with_existing",
-      reason: "/slates/DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416 already exists",
+      reason: "/slates/DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav already exists",
     });
     render(
       <RenamePanel
@@ -146,7 +169,7 @@ describe("RenamePanel", () => {
     expect(await screen.findByText("Blocked")).toBeInTheDocument();
     expect(
       screen.getByText(
-        "/slates/DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416 already exists",
+        "/slates/DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav already exists",
         { selector: "span.rename__reason" },
       ),
     ).toBeInTheDocument();
@@ -186,7 +209,7 @@ describe("RenamePanel", () => {
       requests: [
         {
           from: "/slates/take-01.wav",
-          to: "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+          to: "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
         },
       ],
       allow_subfolders: false,
@@ -205,7 +228,7 @@ describe("RenamePanel", () => {
 
     await waitFor(() => expect(plan).toHaveBeenCalledTimes(1));
     expect(plan.mock.calls[0]?.[0].requests[0]?.to).toBe(
-      "DOORCreak_Wooden Door Creak Slow_FieldUnit_ZoomF6",
+      "DOORCreak_Wooden Door Creak Slow_FieldUnit_ZoomF6.wav",
     );
   });
 
@@ -227,6 +250,7 @@ describe("RenamePanel", () => {
       await screen.findByText('A file name cannot contain \\ / : * ? " < > |.'),
     ).toBeInTheDocument();
     expect(input).toHaveAttribute("aria-invalid", "true");
+    expect(input).toHaveAccessibleDescription('A file name cannot contain \\ / : * ? " < > |.');
   });
 
   it("plans the edited name", async () => {
@@ -276,7 +300,7 @@ describe("RenamePanel", () => {
           requests: [
             {
               from: "/slates/take-01.wav",
-              to: "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+              to: "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
             },
           ],
         }),
@@ -301,10 +325,40 @@ describe("RenamePanel", () => {
     );
   });
 
+  it("shows the error state when the plan call throws before it returns a promise", async () => {
+    const plan = vi.fn((_request: RenamePlanRequest): Promise<RenamePlanReply> => {
+      throw new Error("the planner is not ready");
+    });
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={plan}
+      />,
+    );
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The rename plan failed: the planner is not ready",
+    );
+  });
+
+  it("does not plan again when the request body is unchanged", async () => {
+    const storage = storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE });
+    const plan = recording(reply([entry()]));
+    const { rerender } = render(<RenamePanel rows={[row()]} storage={storage} plan={plan} />);
+    await waitFor(() => expect(plan).toHaveBeenCalledTimes(1));
+
+    rerender(<RenamePanel rows={[row()]} storage={storage} plan={plan} />);
+
+    expect(plan).toHaveBeenCalledTimes(1);
+  });
+
   it("shows an empty state when there are no rows", () => {
-    render(<RenamePanel rows={[]} storage={storageWith()} plan={recording(reply([]))} />);
+    const plan = recording(reply([]));
+    render(<RenamePanel rows={[]} storage={storageWith()} plan={plan} />);
 
     expect(screen.getByText("No rows have a prediction yet.")).toBeInTheDocument();
+    expect(plan).not.toHaveBeenCalled();
   });
 
   it("says how many rows have no prediction", async () => {
@@ -320,18 +374,85 @@ describe("RenamePanel", () => {
     await settled();
   });
 
-  it("refuses a queue that spans two folders", () => {
+  it("says how many rows have no prediction in the plural", async () => {
+    render(
+      <RenamePanel
+        rows={[
+          row(),
+          row({ id: "/slates/take-02.wav", fileName: "take-02.wav", prediction: null }),
+          row({ id: "/slates/take-03.wav", fileName: "take-03.wav", prediction: null }),
+        ]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={recording(reply([entry()]))}
+      />,
+    );
+
+    expect(
+      screen.getByText("2 rows have no prediction yet and are not listed."),
+    ).toBeInTheDocument();
+    await settled();
+  });
+
+  it("plans a second folder once every row in it is excluded", async () => {
+    const user = userEvent.setup();
+    const plan = recording(reply([entry()]));
     render(
       <RenamePanel
         rows={[row(), row({ id: "/other/take-02.wav", fileName: "take-02.wav" })]}
         storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
-        plan={recording(reply([entry()]))}
+        plan={plan}
+      />,
+    );
+    expect(plan).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("checkbox", { name: "Include take-02.wav" }));
+
+    await waitFor(() =>
+      expect(plan).toHaveBeenCalledWith({
+        directory: "/slates",
+        requests: [
+          {
+            from: "/slates/take-01.wav",
+            to: "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
+          },
+        ],
+        allow_subfolders: false,
+      }),
+    );
+  });
+
+  it("says when no rows are included", async () => {
+    const user = userEvent.setup();
+    const plan = recording(reply([entry()]));
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={plan}
+      />,
+    );
+    await waitFor(() => expect(plan).toHaveBeenCalledTimes(1));
+
+    await user.click(screen.getByRole("checkbox", { name: "Include take-01.wav" }));
+
+    expect(screen.getByText("No rows are included.")).toBeInTheDocument();
+    expect(plan).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a queue that spans two folders", () => {
+    const plan = recording(reply([entry()]));
+    render(
+      <RenamePanel
+        rows={[row(), row({ id: "/other/take-02.wav", fileName: "take-02.wav" })]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={plan}
       />,
     );
 
     expect(screen.getByRole("alert")).toHaveTextContent(
       "The queue spans more than one folder, so it cannot be planned as one rename.",
     );
+    expect(plan).not.toHaveBeenCalled();
   });
 
   it("has no apply control", async () => {
@@ -358,5 +479,91 @@ describe("RenamePanel", () => {
 
     expect(screen.getByText("Dry run: nothing is renamed.")).toBeInTheDocument();
     await settled();
+  });
+
+  it("renders the second reply when the first lands last", async () => {
+    const user = userEvent.setup();
+    const first = deferred<RenamePlanReply>();
+    const second = deferred<RenamePlanReply>();
+    const plan = vi.fn<(request: RenamePlanRequest) => Promise<RenamePlanReply>>();
+    plan.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={plan}
+      />,
+    );
+    await waitFor(() => expect(plan).toHaveBeenCalledTimes(1));
+
+    const input = screen.getByRole("textbox", { name: "New name for take-01.wav" });
+    await user.clear(input);
+    await waitFor(() => expect(plan).toHaveBeenCalledTimes(2));
+    expect(screen.getByRole("region", { name: "Rename preview" })).toHaveAttribute(
+      "aria-busy",
+      "true",
+    );
+
+    await act(async () => {
+      second.resolve(reply([entry()]));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      first.resolve(reply([entry({ skip: "too_long", reason: "name is 300 bytes" })]));
+      await Promise.resolve();
+    });
+
+    expect(screen.getByText("1 ready, 0 blocked")).toBeInTheDocument();
+    expect(screen.queryByText("0 ready, 1 blocked")).not.toBeInTheDocument();
+  });
+});
+
+describe("planRenamesOverIpc", () => {
+  const request: RenamePlanRequest = {
+    directory: "/slates",
+    requests: [{ from: "/slates/take-01.wav", to: "DOORCreak_x_NONE_NONE.wav" }],
+    allow_subfolders: false,
+  };
+
+  it("posts the request to the rename plan route and returns the reply", async () => {
+    const invoke = vi.fn(async () => reply([entry()]));
+    bridge(invoke);
+
+    const planned = await planRenamesOverIpc(request);
+
+    expect(planned).toEqual(reply([entry()]));
+    expect(vi.mocked(ipcFetch)).toHaveBeenCalledWith(
+      "ipc://engine/rename/plan",
+      expect.objectContaining({ method: "POST", body: JSON.stringify(request) }),
+    );
+    expect(invoke).toHaveBeenCalledWith("rename_plan", {
+      directory: "/slates",
+      requests: request.requests,
+      allowSubfolders: false,
+    });
+  });
+
+  it("reports the message a refused call carries", async () => {
+    const invoke = vi.fn(async () => reply([entry()]));
+    bridge(invoke);
+
+    await expect(planRenamesOverIpc({ ...request, directory: "" })).rejects.toThrow(
+      "the rename plan body has no directory",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("names the status when a refused call carries no message", async () => {
+    vi.mocked(ipcFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 42 }), { status: 503 }),
+    );
+
+    await expect(planRenamesOverIpc(request)).rejects.toThrow("rename_plan returned 503");
+  });
+
+  it("reports a reply that does not match the contract as a schema failure", async () => {
+    bridge(vi.fn(async () => ({ directory: "/slates" })));
+
+    await expect(planRenamesOverIpc(request)).rejects.toMatchObject({ kind: "schema" });
   });
 });

@@ -558,12 +558,6 @@ button {
   margin: 0;
 }
 
-.rename__empty {
-  margin: 0;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
 .rename__summary {
   display: flex;
   flex-direction: column;

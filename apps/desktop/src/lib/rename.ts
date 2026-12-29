@@ -15,7 +15,7 @@ import {
   type FilenameDefaults,
   type FilenameVerdict,
 } from "./filename.ts";
-import type { ReviewRow } from "./queue.ts";
+import { effectiveCatId, type ReviewRow } from "./queue.ts";
 import type { RenamePlanEntry, RenamePlanReply } from "./schema.ts";
 
 /** One `{from, to}` pair, the shape `POST /rename/plan` takes. */
@@ -101,7 +101,12 @@ export interface RenameSummary {
   readonly groups: readonly BlockedGroup[];
 }
 
-/** The sentence the summary shows for a skip identifier. */
+/**
+ * The sentence the summary shows for a skip identifier.
+ *
+ * The identifiers are the ones `crates/slate-tagger/src/plan.rs` reports, so a reason added
+ * there needs a sentence here.
+ */
 const SKIP_LABELS: Readonly<Record<string, string>> = {
   unchanged: "Already has this name",
   invalid_name: "Invalid name",
@@ -165,11 +170,42 @@ function rowOf(id: string, fileName: string, included: boolean, name: string): R
 }
 
 /**
- * Build one preview row per predicted row, in queue order.
+ * The extension of a file name, without the dot, or `null` when it has none.
  *
- * A row with no prediction has no CatID to build a name from, so it is left out and counted
- * by {@link unpredictedCount}. The name comes from the settings-derived defaults, so the
- * creator and source the recordist set are the ones the preview shows.
+ * The rule is Rust's `Path::extension`, which `crates/slate-cli/src/scan.rs` uses to build
+ * the same name: a name that starts with a dot and holds no other dot has no extension, and
+ * the part after the last dot wins, so `take.tar.gz` keeps `gz`.
+ */
+function extensionOf(fileName: string): string | null {
+  const dot = fileName.lastIndexOf(".");
+  if (dot <= 0) {
+    return null;
+  }
+  return fileName.slice(dot + 1);
+}
+
+/**
+ * Append an extension to a built name.
+ *
+ * An absent or empty extension leaves the name alone, which is the rule the CLI applies, so
+ * a file with no extension keeps a name with no extension.
+ */
+function withExtension(name: string, extension: string | null): string {
+  if (name === "" || extension === null || extension === "") {
+    return name;
+  }
+  return `${name}.${extension}`;
+}
+
+/**
+ * Build one preview row per row that has a CatID, in queue order.
+ *
+ * The CatID is {@link effectiveCatId}, so a row the user overrode is named from the override
+ * and agrees with the export. A row with neither a prediction nor an override has no CatID to
+ * build a name from, so it is left out and counted by {@link unpredictedCount}. The name comes
+ * from the settings-derived defaults, so the creator and source the recordist set are the ones
+ * the preview shows, and it keeps the source file's extension, because the tagger joins the
+ * name onto the folder verbatim.
  */
 export function renameRows(
   rows: readonly ReviewRow[],
@@ -177,22 +213,24 @@ export function renameRows(
 ): RenameRow[] {
   const preview: RenameRow[] = [];
   for (const row of rows) {
-    const prediction = row.prediction;
-    if (prediction === null) {
+    const catId = effectiveCatId(row);
+    if (catId === null) {
       continue;
     }
-    const name = filenameFromSettings(
-      { catId: prediction.cat_id, fxName: prediction.fx_name ?? prediction.cat_short },
-      defaults,
+    const prediction = row.prediction;
+    const fxName = prediction?.fx_name ?? prediction?.cat_short ?? catId;
+    const name = withExtension(
+      filenameFromSettings({ catId, fxName }, defaults),
+      extensionOf(row.fileName),
     );
     preview.push(rowOf(row.id, row.fileName, true, name));
   }
   return preview;
 }
 
-/** How many rows have no prediction, so the panel can say what it left out. */
+/** How many rows have no CatID, so the panel can say what it left out. */
 export function unpredictedCount(rows: readonly ReviewRow[]): number {
-  return rows.filter((row) => row.prediction === null).length;
+  return rows.filter((row) => effectiveCatId(row) === null).length;
 }
 
 /**

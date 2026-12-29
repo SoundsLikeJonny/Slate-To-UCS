@@ -69,13 +69,18 @@ function entry(overrides: Partial<RenamePlanEntry> = {}): RenamePlanEntry {
   };
 }
 
-function reply(entries: readonly RenamePlanEntry[]): RenamePlanReply {
-  const blocked = entries.filter((candidate) => candidate.skip !== null).length;
+function reply(
+  entries: readonly RenamePlanEntry[],
+  totals?: { readonly actionable: number; readonly blocked: number },
+): RenamePlanReply {
+  const blocked = entries.filter(
+    (candidate) => candidate.skip !== null && candidate.skip !== undefined,
+  ).length;
   return {
     directory: "/slates",
     entries: [...entries],
-    actionable: entries.length - blocked,
-    blocked,
+    actionable: totals?.actionable ?? entries.length - blocked,
+    blocked: totals?.blocked ?? blocked,
   };
 }
 
@@ -94,7 +99,7 @@ describe("renameRows", () => {
     const rows = renameRows([row()], defaults());
 
     expect(named(rows, "/slates/take-01.wav").name).toBe(
-      "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+      "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
     );
   });
 
@@ -102,14 +107,68 @@ describe("renameRows", () => {
     const rows = renameRows([row()], defaults({ creator: "", source: "" }));
 
     expect(named(rows, "/slates/take-01.wav").name).toBe(
-      `DOORCreak_Wooden Door Creak Slow_${NONE}_${NONE}`,
+      `DOORCreak_Wooden Door Creak Slow_${NONE}_${NONE}.wav`,
     );
   });
 
   it("falls back to the short category when the prediction has no fx_name", () => {
     const rows = renameRows([row({ prediction: prediction({ fx_name: undefined }) })], defaults());
 
-    expect(named(rows, "/slates/take-01.wav").name).toContain("_DOORCreak_");
+    expect(named(rows, "/slates/take-01.wav").name).toBe(
+      "DOORCreak_DOORCreak_ThickAsThieves_MKH416.wav",
+    );
+  });
+
+  it("builds the name from the override when the row has one", () => {
+    const rows = renameRows([row({ override: "GLASSBreak" })], defaults());
+
+    expect(named(rows, "/slates/take-01.wav").name).toMatch(/^GLASSBreak_/);
+  });
+
+  it("keeps a row whose override supplies the only CatID", () => {
+    const rows = renameRows([row({ prediction: null, override: "GLASSBreak" })], defaults());
+
+    expect(rows.map((candidate) => candidate.id)).toEqual(["/slates/take-01.wav"]);
+  });
+
+  it("keeps the extension of the source file", () => {
+    const rows = renameRows([row({ fileName: "take-01.WAV" })], defaults());
+
+    expect(named(rows, "/slates/take-01.wav").name).toBe(
+      "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.WAV",
+    );
+  });
+
+  it("keeps only the part after the last dot of a name with several dots", () => {
+    const rows = renameRows([row({ fileName: "take-01.tar.gz" })], defaults());
+
+    expect(named(rows, "/slates/take-01.wav").name).toBe(
+      "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.gz",
+    );
+  });
+
+  it("adds no extension to a name that has none", () => {
+    const rows = renameRows([row({ fileName: "take-01" })], defaults());
+
+    expect(named(rows, "/slates/take-01.wav").name).toBe(
+      "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+    );
+  });
+
+  it("adds no extension to a name that ends with a dot", () => {
+    const rows = renameRows([row({ fileName: "take-01." })], defaults());
+
+    expect(named(rows, "/slates/take-01.wav").name).toBe(
+      "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+    );
+  });
+
+  it("adds no extension to a dot file", () => {
+    const rows = renameRows([row({ fileName: ".take-01" })], defaults());
+
+    expect(named(rows, "/slates/take-01.wav").name).toBe(
+      "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+    );
   });
 
   it("includes every predicted row by default", () => {
@@ -139,6 +198,12 @@ describe("unpredictedCount", () => {
     const rows = [row(), row({ id: "/slates/b.wav", prediction: null })];
 
     expect(unpredictedCount(rows)).toBe(1);
+  });
+
+  it("does not count a row whose override supplies a CatID", () => {
+    const rows = [row({ id: "/slates/b.wav", prediction: null, override: "GLASSBreak" })];
+
+    expect(unpredictedCount(rows)).toBe(0);
   });
 
   it("counts nothing when every row has a prediction", () => {
@@ -178,10 +243,19 @@ describe("applyEdits", () => {
     });
   });
 
-  it("keeps an edit for a row that is not in the base list", () => {
-    const rows = applyEdits([], edits([["/slates/gone.wav", { included: false }]]));
+  it("does not resurrect a row that is not in the base list", () => {
+    const base = renameRows([row()], defaults());
 
-    expect(rows).toEqual([]);
+    const rows = applyEdits(
+      base,
+      edits([
+        ["/slates/gone.wav", { included: false }],
+        ["/slates/take-01.wav", { name: "DOORCreak_Short_NONE_NONE.wav" }],
+      ]),
+    );
+
+    expect(rows.map((candidate) => candidate.id)).toEqual(["/slates/take-01.wav"]);
+    expect(named(rows, "/slates/take-01.wav").name).toBe("DOORCreak_Short_NONE_NONE.wav");
   });
 
   it("leaves a row without an edit untouched", () => {
@@ -220,8 +294,20 @@ describe("renameRequests", () => {
     expect(renameRequests(rows)).toEqual([
       {
         from: "/slates/take-01.wav",
-        to: "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416",
+        to: "DOORCreak_Wooden Door Creak Slow_ThickAsThieves_MKH416.wav",
       },
+    ]);
+  });
+
+  it("keeps the queue order", () => {
+    const rows = renameRows(
+      [row(), row({ id: "/slates/take-02.wav", fileName: "take-02.wav" })],
+      defaults(),
+    );
+
+    expect(renameRequests(rows).map((request) => request.from)).toEqual([
+      "/slates/take-01.wav",
+      "/slates/take-02.wav",
     ]);
   });
 
@@ -265,6 +351,10 @@ describe("parentDirectory", () => {
   it("returns null for a bare file name", () => {
     expect(parentDirectory("take-01.wav")).toBeNull();
   });
+
+  it("returns null for a name that starts with a separator", () => {
+    expect(parentDirectory("\\take-01.wav")).toBeNull();
+  });
 });
 
 describe("commonDirectory", () => {
@@ -278,6 +368,10 @@ describe("commonDirectory", () => {
 
   it("returns null for no rows", () => {
     expect(commonDirectory([])).toBeNull();
+  });
+
+  it("returns null for one path with no folder", () => {
+    expect(commonDirectory(["take-01.wav"])).toBeNull();
   });
 });
 
@@ -338,7 +432,7 @@ describe("nameDiff", () => {
 });
 
 describe("skipLabel", () => {
-  it("names every skip identifier the tagger can report", () => {
+  it("names the skip identifiers this build knows", () => {
     expect(skipLabel("unchanged")).toBe("Already has this name");
     expect(skipLabel("invalid_name")).toBe("Invalid name");
     expect(skipLabel("too_long")).toBe("Name is too long");
@@ -407,15 +501,6 @@ describe("blockedGroups", () => {
     ]);
   });
 
-  it("groups a reserved device name under invalid_name", () => {
-    const groups = blockedGroups([
-      entry({ skip: "invalid_name", reason: "invalid name: CON is a reserved device name" }),
-    ]);
-
-    expect(groups[0]?.skip).toBe("invalid_name");
-    expect(groups[0]?.reasons).toEqual(["invalid name: CON is a reserved device name"]);
-  });
-
   it("groups a too-long name with its byte count", () => {
     const groups = blockedGroups([
       entry({ skip: "too_long", reason: "name is 300 bytes, over the limit" }),
@@ -431,7 +516,7 @@ describe("blockedGroups", () => {
     ]);
   });
 
-  it("keeps two different invalid names apart", () => {
+  it("keeps different invalid names apart", () => {
     const groups = blockedGroups([
       entry({ skip: "invalid_name", reason: "invalid name: the name is empty" }),
       entry({
@@ -439,17 +524,27 @@ describe("blockedGroups", () => {
         skip: "invalid_name",
         reason: "invalid name: the character ':' is not allowed",
       }),
+      entry({
+        from: "/slates/take-03.wav",
+        skip: "invalid_name",
+        reason: "invalid name: CON is a reserved device name",
+      }),
     ]);
 
-    expect(groups[0]?.count).toBe(2);
+    expect(groups[0]?.count).toBe(3);
     expect(groups[0]?.reasons).toEqual([
       "invalid name: the name is empty",
       "invalid name: the character ':' is not allowed",
+      "invalid name: CON is a reserved device name",
     ]);
   });
 
   it("ignores an actionable entry", () => {
     expect(blockedGroups([entry()])).toEqual([]);
+  });
+
+  it("ignores an entry whose skip is absent", () => {
+    expect(blockedGroups([entry({ skip: undefined })])).toEqual([]);
   });
 
   it("keeps the order the plan reported", () => {
@@ -482,7 +577,22 @@ describe("summarisePlan", () => {
     expect(summary.groups.map((group) => group.skip)).toEqual(["too_long"]);
   });
 
-  it("counts an empty plan as actionable", () => {
+  it("counts an empty plan as zero", () => {
     expect(summarisePlan(reply([]))).toEqual({ actionable: 0, blocked: 0, groups: [] });
+  });
+
+  it("counts the entries when the reply totals disagree", () => {
+    const summary = summarisePlan(
+      reply(
+        [
+          entry(),
+          entry({ from: "/slates/take-02.wav", skip: "too_long", reason: "name is 300 bytes" }),
+        ],
+        { actionable: 7, blocked: 9 },
+      ),
+    );
+
+    expect(summary.actionable).toBe(1);
+    expect(summary.blocked).toBe(1);
   });
 });
