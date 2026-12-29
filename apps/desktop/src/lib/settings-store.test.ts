@@ -130,6 +130,7 @@ describe("loadSettings", () => {
     expect(loadSettings(new FakeStorage())).toEqual({
       settings: DEFAULT_SETTINGS,
       problems: [],
+      readFailed: false,
     });
   });
 
@@ -148,6 +149,7 @@ describe("loadSettings", () => {
     expect(loadSettings(storage)).toEqual({
       settings: DEFAULT_SETTINGS,
       problems: ["settings file is not valid JSON"],
+      readFailed: false,
     });
   });
 
@@ -182,6 +184,7 @@ describe("loadSettings", () => {
     expect(loadSettings(storage)).toEqual({
       settings: DEFAULT_SETTINGS,
       problems: ["settings could not be read from storage"],
+      readFailed: true,
     });
   });
 });
@@ -266,6 +269,7 @@ describe("settingsAccess", () => {
 
     expect(access.settings.defaultCreator).toBe("JE");
     expect(access.problems).toEqual([]);
+    expect(access.readFailed).toBe(false);
     expect(access.predict).toEqual({ creatorId: "JE", sourceId: "LIB" });
     expect(access.filename).toEqual({
       creator: "JE",
@@ -281,5 +285,16 @@ describe("settingsAccess", () => {
 
     expect(access.settings).toEqual(DEFAULT_SETTINGS);
     expect(access.problems).toEqual(["settings file is not valid JSON"]);
+    expect(access.readFailed).toBe(false);
+  });
+
+  it("marks a refused read as a read failure, not a rejected value", () => {
+    const storage = new FakeStorage();
+    storage.failRead = true;
+
+    const access = settingsAccess(storage);
+
+    expect(access.settings).toEqual(DEFAULT_SETTINGS);
+    expect(access.readFailed).toBe(true);
   });
 });

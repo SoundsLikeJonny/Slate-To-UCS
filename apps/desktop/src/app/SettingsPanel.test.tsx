@@ -238,6 +238,9 @@ describe("SettingsPanel", () => {
     expect(screen.getByLabelText("Confidence threshold")).toHaveAccessibleDescription(
       "From 0 to 1. Below this a row is shown as needing review.",
     );
+    expect(screen.getByLabelText("Telemetry")).toHaveAccessibleDescription(
+      /^Off by default\. .*never a transcript or a path\.$/,
+    );
   });
 
   it("describes a control with its hint and its error together", async () => {

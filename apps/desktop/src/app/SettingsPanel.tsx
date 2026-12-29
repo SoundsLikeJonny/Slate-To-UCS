@@ -255,11 +255,12 @@ export function SettingsPanel({
             id="settings-telemetryEnabled"
             type="checkbox"
             checked={settings.telemetryEnabled}
+            aria-describedby="settings-telemetryEnabled-hint"
             onChange={(event) => {
               commit({ ...settingsRef.current, telemetryEnabled: event.target.checked });
             }}
           />
-          <p className="field__hint">
+          <p className="field__hint" id="settings-telemetryEnabled-hint">
             Off by default. DO_NOT_TRACK=1 or SLATE_TELEMETRY=0 turns it off whatever this
             switch says. Counts and timings only, never a transcript or a path.
           </p>

@@ -427,6 +427,12 @@ describe("settingsNotice", () => {
       "Settings: 2 of the stored values could not be used",
     );
   });
+
+  it("names a refused read as a read failure, not a rejected value", () => {
+    expect(settingsNotice(["settings could not be read from storage"], true)).toBe(
+      "Settings could not be read from storage",
+    );
+  });
 });
 
 describe("App", () => {
@@ -464,6 +470,41 @@ describe("App", () => {
 
     expect(screen.getByRole("status")).toHaveTextContent(
       "Settings: 1 of the stored values could not be used",
+    );
+  });
+
+  it("clears the settings notice once the user fixes the stored value", async () => {
+    const user = userEvent.setup();
+    const storage = memoryStorage({
+      [SETTINGS_STORAGE_KEY]: '{"confidenceThreshold":9}',
+    });
+    render(<App settingsStorage={storage} />);
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Settings: 1 of the stored values could not be used",
+    );
+
+    act(() => {
+      navigate("settings");
+    });
+    const input = screen.getByLabelText("Confidence threshold");
+    await user.clear(input);
+    await user.type(input, "0.7");
+
+    expect(screen.getByRole("status")).not.toHaveTextContent("could not be used");
+  });
+
+  it("names a refused settings read in the status bar", () => {
+    const storage = {
+      getItem: () => {
+        throw new Error("read denied");
+      },
+      setItem: () => undefined,
+    };
+
+    render(<App settingsStorage={storage} />);
+
+    expect(screen.getByRole("status")).toHaveTextContent(
+      "Settings could not be read from storage",
     );
   });
 

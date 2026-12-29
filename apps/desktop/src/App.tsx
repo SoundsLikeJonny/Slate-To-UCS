@@ -40,6 +40,7 @@ import {
 import type { Health, TaxonomyEntry } from "./lib/schema.ts";
 import type { Settings } from "./lib/settings.ts";
 import {
+  browserStorage,
   loadSettings,
   predictOptions,
   type SettingsStorage,
@@ -173,7 +174,7 @@ export function StatusBar({ status, notice }: StatusBarProps): React.ReactElemen
   return (
     <footer className="status" role="status" aria-live="polite">
       <span className={`status__dot status__dot--${statusTone(status)}`} aria-hidden="true" />
-      <span>{statusText(status)}</span>
+      <span className="status__text">{statusText(status)}</span>
       {notice !== undefined && notice !== null && (
         <span className="status__notice">{notice}</span>
       )}
@@ -185,9 +186,15 @@ export function StatusBar({ status, notice }: StatusBarProps): React.ReactElemen
  * The status-bar notice for stored settings that could not be used.
  *
  * The settings panel shows the same problems in full; this line makes a corrupt store
- * visible before the user opens that screen.
+ * visible before the user opens that screen. A storage that refused the read is named as
+ * such, because "1 of the stored values could not be used" would blame a value that was
+ * never read.
  */
-export function settingsNotice(problems: readonly string[]): string | null {
+export function settingsNotice(
+  problems: readonly string[],
+  readFailed = false,
+): string | null {
+  if (readFailed) return "Settings could not be read from storage";
   if (problems.length === 0) return null;
   return `Settings: ${problems.length} of the stored values could not be used`;
 }
@@ -234,10 +241,19 @@ export function App({
   const [scan, setScan] = useState<ScanState>(IDLE_SCAN);
   const [transcription, setTranscription] = useState<TranscriptionState>(IDLE_TRANSCRIPTION);
   const [isPredicting, setIsPredicting] = useState(false);
-  const [loadedSettings] = useState(() => loadSettings(settingsStorage));
+  // One store for the whole shell: the panel writes to it and the notice re-reads it, so a
+  // webview that refuses `localStorage` cannot have the two disagree.
+  const [store] = useState<SettingsStorage>(() => settingsStorage ?? browserStorage());
+  const [loadedSettings] = useState(() => loadSettings(store));
   // The predict path reads the settings through this ref, so a run that started before the
   // user changed a setting still predicts with the value the user sees now.
   const settingsRef = useRef<Settings>(loadedSettings.settings);
+  // The stored problems are state, not a constant: a value the user fixes in Settings must
+  // clear the status-bar notice in the same session.
+  const [settingsProblems, setSettingsProblems] = useState<readonly string[]>(
+    loadedSettings.problems,
+  );
+  const [settingsReadFailed, setSettingsReadFailed] = useState(loadedSettings.readFailed);
   const cancelRef = useRef(false);
   // The table's latest rows, kept beside the state: a run's working copy goes stale the
   // moment another run writes to the table, so every merge reads the mirror instead.
@@ -493,14 +509,20 @@ export function App({
             />
           ) : (
             <SettingsPanel
-              storage={settingsStorage}
+              storage={store}
               onSettingsChange={(next) => {
                 settingsRef.current = next;
+                const reread = loadSettings(store);
+                setSettingsProblems(reread.problems);
+                setSettingsReadFailed(reread.readFailed);
               }}
             />
           )}
         </div>
-        <StatusBar status={status} notice={settingsNotice(loadedSettings.problems)} />
+        <StatusBar
+          status={status}
+          notice={settingsNotice(settingsProblems, settingsReadFailed)}
+        />
       </div>
     </ErrorBoundary>
   );

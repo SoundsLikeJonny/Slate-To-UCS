@@ -17,6 +17,9 @@ import {
 /** The key settings are stored under. The version suffix lets a future shape start clean. */
 export const SETTINGS_STORAGE_KEY = "slate.settings.v1";
 
+/** The problem recorded when the storage refuses a read. */
+export const READ_FAILURE_PROBLEM = "settings could not be read from storage";
+
 /** The two calls this module needs from a storage. */
 export interface SettingsStorage {
   /** The stored text for `key`, or `null` when nothing is stored. */
@@ -74,19 +77,35 @@ export function browserStorage(): SettingsStorage {
 }
 
 /**
+ * The result of reading settings from storage.
+ *
+ * `readFailed` separates a storage that refused the read from a value that was rejected:
+ * the first is a fault in the store, the second is a fault in what the store held, and the
+ * two need different wording.
+ */
+export interface LoadedSettings extends SettingsResult {
+  /** Whether the storage refused the read, so `problems` describes the store. */
+  readonly readFailed: boolean;
+}
+
+/**
  * Read the stored settings.
  *
  * A storage that refuses the read is reported as a problem and the defaults are used, so a
  * caller always gets a complete, valid settings object.
  */
-export function loadSettings(storage: SettingsStorage = browserStorage()): SettingsResult {
+export function loadSettings(storage: SettingsStorage = browserStorage()): LoadedSettings {
   let text: string | null;
   try {
     text = storage.getItem(SETTINGS_STORAGE_KEY);
   } catch {
-    return { settings: DEFAULT_SETTINGS, problems: ["settings could not be read from storage"] };
+    return {
+      settings: DEFAULT_SETTINGS,
+      problems: [READ_FAILURE_PROBLEM],
+      readFailed: true,
+    };
   }
-  return parseSettings(text);
+  return { ...parseSettings(text), readFailed: false };
 }
 
 /** Write the settings, reporting a storage that refuses the write. */
@@ -137,6 +156,8 @@ export interface SettingsAccess {
   readonly settings: Settings;
   /** One sentence per rejected stored value. */
   readonly problems: readonly string[];
+  /** Whether the storage refused the read, so `problems` describes the store. */
+  readonly readFailed: boolean;
   /** The options a predict request carries. */
   readonly predict: PredictOptions;
   /** The defaults a filename is built from. */
@@ -150,10 +171,11 @@ export interface SettingsAccess {
  * storage themselves, so one read cannot disagree with another.
  */
 export function settingsAccess(storage: SettingsStorage = browserStorage()): SettingsAccess {
-  const { settings, problems } = loadSettings(storage);
+  const { settings, problems, readFailed } = loadSettings(storage);
   return {
     settings,
     problems,
+    readFailed,
     predict: predictOptions(settings),
     filename: filenameDefaults(settings),
   };

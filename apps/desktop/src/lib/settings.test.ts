@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { USER_DATA_TOKEN_REASON } from "./filename.ts";
 import {
   DEFAULT_SETTINGS,
   MAX_ID_LENGTH,
@@ -238,6 +239,15 @@ describe("mergeSettings", () => {
 
     expect(settings.filenameTemplate).toBe(DEFAULT_SETTINGS.filenameTemplate);
     expect(problems).toEqual(["A filename template has an unclosed brace."]);
+  });
+
+  it("falls back a stored template that uses the userData token", () => {
+    const { settings, problems } = mergeSettings({
+      filenameTemplate: "{catId}_{fxName}_{creator}_{source}_{userData}",
+    });
+
+    expect(settings.filenameTemplate).toBe(DEFAULT_SETTINGS.filenameTemplate);
+    expect(problems).toEqual([USER_DATA_TOKEN_REASON]);
   });
 
   it("ignores an unknown key", () => {

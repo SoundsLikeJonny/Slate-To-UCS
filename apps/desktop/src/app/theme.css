@@ -150,6 +150,18 @@ body {
   font-size: 12px;
 }
 
+.status__text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.status__notice {
+  margin-left: auto;
+  color: var(--warn);
+}
+
 .status__dot {
   width: 8px;
   height: 8px;
