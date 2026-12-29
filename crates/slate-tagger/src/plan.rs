@@ -669,13 +669,15 @@ mod tests {
     }
 
     #[test]
-    fn the_skip_sentence_contains_the_shared_reason_text() {
-        assert!(SkipReason::NoFileName
-            .describe()
-            .starts_with(NameProblem::NoFileName.reason()));
-        assert!(SkipReason::NonUtf8Name
-            .describe()
-            .starts_with(NameProblem::NotUtf8.reason()));
+    fn the_skip_sentence_is_pinned_for_both_name_problems() {
+        assert_eq!(
+            SkipReason::NoFileName.describe(),
+            "the path has no file name, so an undo could not restore it"
+        );
+        assert_eq!(
+            SkipReason::NonUtf8Name.describe(),
+            "the file name is not valid UTF-8, so an undo could not restore it"
+        );
     }
 
     #[test]

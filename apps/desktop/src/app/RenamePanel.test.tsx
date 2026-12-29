@@ -896,22 +896,33 @@ describe("RenamePanel apply", () => {
       skip: "collision_with_existing",
       reason: "/slates/take-02_NONE_NONE.wav already exists",
     });
+    const unreasoned = entry({
+      from: "/slates/take-03.wav",
+      to: "/slates/take-03_NONE_NONE.wav",
+      skip: "too_long",
+      reason: null,
+    });
     renderPanel({
-      rows: [row(), row({ id: "/slates/take-02.wav", fileName: "take-02.wav" })],
-      plan: reply([entry(), blocked]),
-      apply: applier(applied({ blocked: 1 })),
+      rows: [
+        row(),
+        row({ id: "/slates/take-02.wav", fileName: "take-02.wav" }),
+        row({ id: "/slates/take-03.wav", fileName: "take-03.wav" }),
+      ],
+      plan: reply([entry(), blocked, unreasoned]),
+      apply: applier(applied({ blocked: 2 })),
     });
     await settled();
 
     await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
 
-    expect(await screen.findByText("Renamed 1 file, 1 blocked.")).toBeInTheDocument();
+    expect(await screen.findByText("Renamed 1 file, 2 blocked.")).toBeInTheDocument();
     expect(screen.getByText("take-02.wav", { selector: "span.rename__result-name" })).toBeVisible();
     expect(
       screen.getByText("/slates/take-02_NONE_NONE.wav already exists", {
         selector: "span.rename__result-reason",
       }),
     ).toBeVisible();
+    expect(screen.getByText("too_long", { selector: "span.rename__result-reason" })).toBeVisible();
   });
 
   it("reports a partial failure as partial", async () => {

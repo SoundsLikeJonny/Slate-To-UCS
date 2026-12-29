@@ -105,7 +105,10 @@ mod tests {
 
         let err = write_atomic(&path, b"new").expect_err("blocked");
 
-        assert!(err.to_string().contains("a.json"), "got {err}");
+        assert!(
+            err.to_string().starts_with(&path.display().to_string()),
+            "got {err}"
+        );
         assert!(!err.to_string().contains("slate-tmp"), "got {err}");
     }
 
@@ -126,5 +129,13 @@ mod tests {
             err.to_string().contains("the path has no file name"),
             "got {err}"
         );
+    }
+
+    #[test]
+    fn a_write_to_a_path_without_a_file_name_is_refused() {
+        let err = write_atomic(Path::new("/"), b"x").expect_err("no file name");
+
+        assert_eq!(err.kind(), "io");
+        assert_eq!(err.to_string(), "/: the path has no file name");
     }
 }

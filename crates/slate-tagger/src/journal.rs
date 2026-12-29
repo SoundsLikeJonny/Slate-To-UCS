@@ -81,9 +81,9 @@ impl Journal {
     ///
     /// # Errors
     ///
-    /// Returns [`TaggerError::Io`] when the file cannot be written. The
-    /// [`TaggerError::Journal`] branch is defensive: every field of a [`Journal`] serialises
-    /// infallibly, so no input this crate accepts can reach it.
+    /// Returns [`TaggerError::Io`] when the file cannot be written. Returns
+    /// [`TaggerError::Journal`] when the journal directory is not valid UTF-8, because
+    /// serde refuses such a path.
     pub fn write_to(&self, directory: &Path) -> Result<PathBuf, TaggerError> {
         let path = self.path_in(directory);
         let json = serde_json::to_string_pretty(self).map_err(|e| TaggerError::Journal {
