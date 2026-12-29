@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::journal::Journal;
-use crate::plan::Plan;
+use crate::plan::{name_text, Plan};
 use crate::TaggerError;
 
 /// What an apply did.
@@ -11,7 +11,8 @@ use crate::TaggerError;
 pub struct ApplyOutcome {
     /// The journal that was written, with one entry per completed rename.
     pub journal: Journal,
-    /// Where the journal was written.
+    /// Where the journal is written when at least one file was renamed; it does not exist
+    /// otherwise.
     pub journal_path: PathBuf,
     /// How many files were renamed.
     pub renamed: usize,
@@ -31,14 +32,16 @@ pub struct UndoOutcome {
 /// Each rename is a single `rename` call inside one directory, which is atomic on every
 /// supported platform; there is no window where a file has neither name. The journal is
 /// written with the first completed rename and rewritten after every later one, so a crash
-/// leaves a journal that lists exactly the renames that happened. A refused apply and an
-/// empty plan write no journal at all, so a folder that was not changed holds no file that
-/// claims otherwise.
+/// can leave the newest rename unrecorded while every earlier rename is on disk. A refused
+/// apply and an empty plan write no journal at all, so a folder that was not changed holds
+/// no file that claims otherwise. T046 owns the write-ahead journal that would close the
+/// window between a rename and its record.
 ///
 /// # Errors
 ///
 /// Returns [`TaggerError::NotActionable`] when the plan has blocked entries,
-/// [`TaggerError::WouldOverwrite`] when a destination appeared after planning, and
+/// [`TaggerError::WouldOverwrite`] when a destination appeared after planning,
+/// [`TaggerError::Journal`] when the journal cannot be serialised, and
 /// [`TaggerError::Io`] when a rename or a journal write fails, or when a path has no file
 /// name or a name that is not valid UTF-8.
 pub fn apply(plan: &Plan, created: &str) -> Result<ApplyOutcome, TaggerError> {
@@ -47,7 +50,7 @@ pub fn apply(plan: &Plan, created: &str) -> Result<ApplyOutcome, TaggerError> {
     }
 
     let mut journal = Journal::new(absolute(&plan.directory), created);
-    let journal_path = plan.directory.join(Journal::file_name(created));
+    let journal_path = journal.path_in(&plan.directory);
     let mut renamed = 0;
 
     for entry in plan.actionable() {
@@ -81,7 +84,8 @@ pub fn apply(plan: &Plan, created: &str) -> Result<ApplyOutcome, TaggerError> {
 /// # Errors
 ///
 /// Returns [`TaggerError::UndoBlocked`] when a file already occupies the name that would
-/// be restored, and [`TaggerError::Io`] when a rename fails.
+/// be restored, [`TaggerError::Journal`] when the journal cannot be read or is not a
+/// supported version, and [`TaggerError::Io`] when a rename fails.
 pub fn undo(journal_path: &Path) -> Result<UndoOutcome, TaggerError> {
     let journal = Journal::read_from(journal_path)?;
     let mut restored = 0;
@@ -109,27 +113,19 @@ pub fn undo(journal_path: &Path) -> Result<UndoOutcome, TaggerError> {
 
 /// The final component of a path, as a string, for the journal.
 ///
-/// A path with no final component, and a name that is not valid UTF-8, are refused rather
-/// than defaulted or lossily converted: the journal stores the name as text, so an empty or
-/// replacement-character name would make an undo join a path that does not exist and report
-/// success while the file stayed renamed.
+/// The reason text comes from [`name_text`], so the plan's skip and this error name the
+/// same problem in the same words.
 ///
 /// # Errors
 ///
 /// Returns [`TaggerError::Io`] with [`std::io::ErrorKind::InvalidInput`] naming the path.
 fn file_name(path: &Path) -> Result<String, TaggerError> {
-    let invalid = |reason: &str| {
+    name_text(path).map(str::to_owned).map_err(|problem| {
         TaggerError::io(
             path,
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, reason.to_string()),
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, problem.reason()),
         )
-    };
-    let name = path
-        .file_name()
-        .ok_or_else(|| invalid("the path has no file name"))?;
-    name.to_str()
-        .map(str::to_owned)
-        .ok_or_else(|| invalid("the file name is not valid UTF-8"))
+    })
 }
 
 /// The absolute form of a directory, so an undo works from any working directory.

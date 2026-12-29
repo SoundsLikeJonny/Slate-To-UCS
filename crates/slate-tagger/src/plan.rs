@@ -208,11 +208,40 @@ pub fn plan_renames(directory: &Path, requests: &[RenameRequest], options: &Plan
 /// because each names a different problem for the recordist. The journal stores the name as
 /// text, so either one would make an undo join a path that does not exist.
 fn source_name_skip(from: &Path) -> Option<SkipReason> {
-    match from.file_name() {
-        None => Some(SkipReason::NoFileName),
-        Some(name) if name.to_str().is_none() => Some(SkipReason::NonUtf8Name),
-        Some(_) => None,
+    match name_text(from).err()? {
+        NameProblem::NoFileName => Some(SkipReason::NoFileName),
+        NameProblem::NotUtf8 => Some(SkipReason::NonUtf8Name),
     }
+}
+
+/// Why a path has no name the journal can store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NameProblem {
+    /// The path has no final component.
+    NoFileName,
+    /// The final component is not valid UTF-8.
+    NotUtf8,
+}
+
+impl NameProblem {
+    /// The reason text, shared by the plan's skip and the apply's error.
+    pub(crate) fn reason(self) -> &'static str {
+        match self {
+            Self::NoFileName => "the path has no file name",
+            Self::NotUtf8 => "the file name is not valid UTF-8",
+        }
+    }
+}
+
+/// The final component of a path as text, or why it cannot be one.
+///
+/// A path with no final component, and a name that is not valid UTF-8, are refused rather
+/// than defaulted or lossily converted: the journal stores the name as text, so an empty or
+/// replacement-character name would make an undo join a path that does not exist and report
+/// success while the file stayed renamed.
+pub(crate) fn name_text(path: &Path) -> Result<&str, NameProblem> {
+    let name = path.file_name().ok_or(NameProblem::NoFileName)?;
+    name.to_str().ok_or(NameProblem::NotUtf8)
 }
 
 /// Why a desired name is unacceptable, if it is.
@@ -277,6 +306,34 @@ mod tests {
             std::fs::write(dir.path().join(name), b"x").expect("write");
         }
         dir
+    }
+
+    #[test]
+    fn name_text_returns_the_final_component() {
+        assert_eq!(name_text(Path::new("/slates/a.wav")), Ok("a.wav"));
+    }
+
+    #[test]
+    fn name_text_reports_a_path_with_no_final_component() {
+        assert_eq!(name_text(Path::new("/")), Err(NameProblem::NoFileName));
+        assert_eq!(
+            NameProblem::NoFileName.reason(),
+            "the path has no file name"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn name_text_reports_a_name_that_is_not_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let path = Path::new(std::ffi::OsStr::from_bytes(b"/slates/caf\xe9.wav"));
+
+        assert_eq!(name_text(path), Err(NameProblem::NotUtf8));
+        assert_eq!(
+            NameProblem::NotUtf8.reason(),
+            "the file name is not valid UTF-8"
+        );
     }
 
     #[test]

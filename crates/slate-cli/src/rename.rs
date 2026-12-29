@@ -225,7 +225,8 @@ pub fn plan_from_state(directory: &Path, state: &ScanState, recursive: bool) -> 
     }
 }
 
-/// Rename every actionable row, writing one journal per directory before the first rename.
+/// Rename every actionable row, writing one journal per directory with the first rename and
+/// rewriting it after each later one.
 ///
 /// # Errors
 ///

@@ -216,7 +216,7 @@ function PreviewRow({
   onName,
 }: {
   readonly row: RenameRow;
-  readonly blocked: RenamePlanEntry | undefined;
+  readonly blocked: (RenamePlanEntry & { skip: string }) | undefined;
   readonly onInclude: (included: boolean) => void;
   readonly onName: (name: string) => void;
 }): React.ReactElement {
@@ -225,8 +225,7 @@ function PreviewRow({
   const blockedId = useId();
   // Only an entry that carries a skip is a block, so an actionable row's input does not
   // describe itself with the flag paragraph.
-  const isBlocked =
-    blocked !== undefined && blocked.skip !== null && blocked.skip !== undefined;
+  const isBlocked = blocked !== undefined;
   const describedBy = [row.verdict.ok ? null : errorId, isBlocked ? blockedId : null]
     .filter((id): id is string => id !== null)
     .join(" ");
@@ -423,11 +422,11 @@ export function RenamePanel({
   }
 
   const blocked = useMemo(() => {
-    const entries = new Map<string, RenamePlanEntry>();
+    const entries = new Map<string, RenamePlanEntry & { skip: string }>();
     if (planState.state !== "planned") {
       return entries;
     }
-    for (const entry of planState.reply.entries) {
+    for (const entry of blockedEntries(planState.reply.entries)) {
       entries.set(entry.from, entry);
     }
     return entries;

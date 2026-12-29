@@ -157,8 +157,8 @@ async function settled(): Promise<void> {
  *
  * It carries `aria-live` and `aria-atomic` rather than `role="status"`, because the app
  * status bar owns that role and a second match would make `getByRole("status")` ambiguous.
- * Every match is counted, so a second region in the panel fails here rather than passing on
- * whichever one the document lists first.
+ * Every match is counted, so a second region that carries both attributes fails here rather
+ * than passing on whichever one the document lists first.
  */
 function liveRegion(): HTMLElement {
   const regions = document.querySelectorAll<HTMLElement>(
@@ -477,6 +477,23 @@ describe("RenamePanel", () => {
     });
     await settled();
     expect(liveRegion()).toBeEmptyDOMElement();
+  });
+
+  it("fails when a second region carries both live attributes", async () => {
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={recording(reply([entry()]))}
+      />,
+    );
+    await settled();
+    const second = document.createElement("p");
+    second.setAttribute("aria-live", "polite");
+    second.setAttribute("aria-atomic", "true");
+    screen.getByRole("region", { name: "Rename preview" }).append(second);
+
+    expect(() => liveRegion()).toThrow("the rename panel has 2 live regions, not 1");
   });
 
   it("does not plan again when the request body is unchanged", async () => {

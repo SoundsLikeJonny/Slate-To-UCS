@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::atomic::write_atomic;
 use crate::TaggerError;
 
 /// Prefix of a journal file, followed by the timestamp the caller supplied.
@@ -67,18 +68,28 @@ impl Journal {
         format!("{JOURNAL_PREFIX}{safe}.json")
     }
 
+    /// The path a journal with this timestamp is written to inside `directory`.
+    #[must_use]
+    pub fn path_in(&self, directory: &Path) -> PathBuf {
+        directory.join(Self::file_name(&self.created))
+    }
+
     /// Write the journal into its directory, returning the path written.
+    ///
+    /// The file is written through a temporary sibling and renamed into place, so a crash
+    /// during a rewrite leaves the previous journal readable rather than truncated.
     ///
     /// # Errors
     ///
-    /// Returns [`TaggerError::Io`] when the file cannot be written.
+    /// Returns [`TaggerError::Io`] when the file cannot be written and
+    /// [`TaggerError::Journal`] when the journal cannot be serialised.
     pub fn write_to(&self, directory: &Path) -> Result<PathBuf, TaggerError> {
-        let path = directory.join(Self::file_name(&self.created));
+        let path = self.path_in(directory);
         let json = serde_json::to_string_pretty(self).map_err(|e| TaggerError::Journal {
             path: path.clone(),
             reason: e.to_string(),
         })?;
-        std::fs::write(&path, json).map_err(|e| TaggerError::io(&path, e))?;
+        write_atomic(&path, json.as_bytes())?;
         Ok(path)
     }
 
@@ -148,6 +159,49 @@ mod tests {
         let read = Journal::read_from(&path).expect("read");
 
         assert_eq!(read, journal);
+    }
+
+    #[test]
+    fn path_in_joins_the_file_name_into_the_directory() {
+        let journal = Journal::new("/slates", "2026-11-14T09:00:00Z");
+
+        assert_eq!(
+            journal.path_in(Path::new("/slates")),
+            PathBuf::from("/slates/slate-undo-2026-11-14T09-00-00Z.json")
+        );
+    }
+
+    #[test]
+    fn a_rewrite_over_an_existing_journal_leaves_valid_json() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut journal = Journal::new(dir.path(), "2026-11-14T09:00:00Z");
+        journal.push("a.wav", "b.wav");
+        let path = journal.write_to(dir.path()).expect("first write");
+        journal.push("c.wav", "d.wav");
+
+        journal.write_to(dir.path()).expect("rewrite");
+        let read = Journal::read_from(&path).expect("read");
+
+        assert_eq!(read, journal);
+        assert_eq!(read.entries.len(), 2);
+    }
+
+    #[test]
+    fn a_failed_rewrite_leaves_the_previous_journal_readable() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let mut journal = Journal::new(dir.path(), "2026-11-14T09:00:00Z");
+        journal.push("a.wav", "b.wav");
+        let path = journal.write_to(dir.path()).expect("first write");
+        // A directory where the temporary file goes fails the rewrite after the point where
+        // a truncating write would already have destroyed the journal.
+        std::fs::create_dir(crate::atomic::temp_path(&path)).expect("block the temp path");
+        journal.push("c.wav", "d.wav");
+
+        let err = journal.write_to(dir.path()).expect_err("blocked");
+
+        assert_eq!(err.kind(), "io");
+        let read = Journal::read_from(&path).expect("read");
+        assert_eq!(read.entries.len(), 1);
     }
 
     #[test]

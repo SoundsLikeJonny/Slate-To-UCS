@@ -5,8 +5,9 @@
 //!
 //! 1. [`plan_renames`] decides what would move, and refuses anything unsafe before a
 //!    single file is touched.
-//! 2. [`apply`] writes a [`Journal`] first, then renames. A crash between the two leaves
-//!    a journal that [`undo`] can replay.
+//! 2. [`apply`] writes a [`Journal`] with the first rename and rewrites it after each later
+//!    one. A crash can leave the newest rename unrecorded, and every earlier rename is on
+//!    disk.
 //! 3. [`undo`] restores every name byte for byte, in reverse order.
 //!
 //! [`rewrite`] is the fourth step and the only one that changes a file's contents: it
@@ -32,6 +33,7 @@
 #![deny(missing_docs)]
 #![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used))]
 
+mod atomic;
 mod error;
 mod journal;
 mod metadata;

@@ -20,6 +20,10 @@ erroring. A refused overwrite and a blocked undo each carry their own sentence r
 generic failure. A blocked undo says the undo stopped partway, because the journal is walked in
 reverse and every entry before the blocked one was already renamed back.
 
+A refused apply and an empty plan write no journal file. The journal is rewritten through a
+temporary sibling and renamed into place, so a crash during a rewrite leaves the previous journal
+readable and undo still works.
+
 A source name that is not valid UTF-8 is blocked at plan time with the skip `non_utf8_name`, so
 the file is never renamed and a later undo cannot report a restore that did not happen. A source
 path with no final component is blocked with the skip `no_file_name`, which names its own problem

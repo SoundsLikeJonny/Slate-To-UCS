@@ -6,11 +6,11 @@
 //! crash leaves either the old file or the new one and never a half-written take.
 
 use std::borrow::Cow;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use slate_audio::{chunk_list, BwfMetadata};
 
+use crate::atomic::write_atomic;
 use crate::TaggerError;
 
 /// The metadata a rewrite applies.
@@ -174,35 +174,6 @@ fn rewrite_bytes(
 /// The 32-bit size a RIFF field can hold, or `None` when the value does not fit.
 fn riff_size(len: usize) -> Option<u32> {
     u32::try_from(len).ok()
-}
-
-/// Write `bytes` to a temporary file beside `path`, flush it, then rename it over `path`.
-///
-/// The temporary file is removed on any failure, so a refused rewrite leaves no residue
-/// next to the take.
-fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), TaggerError> {
-    let temp = temp_path(path);
-    let written = (|| {
-        let mut file = std::fs::File::create(&temp).map_err(|e| TaggerError::io(&temp, e))?;
-        file.write_all(bytes)
-            .map_err(|e| TaggerError::io(&temp, e))?;
-        file.sync_all().map_err(|e| TaggerError::io(&temp, e))?;
-        drop(file);
-        std::fs::rename(&temp, path).map_err(|e| TaggerError::io(path, e))
-    })();
-    if written.is_err() {
-        let _ = std::fs::remove_file(&temp);
-    }
-    written
-}
-
-/// The temporary path a rewrite writes through, hidden and beside the original so the
-/// rename stays inside one directory and therefore atomic.
-fn temp_path(path: &Path) -> PathBuf {
-    let name = path
-        .file_name()
-        .map_or_else(|| "slate".to_string(), |n| n.to_string_lossy().into_owned());
-    path.with_file_name(format!(".{name}.slate-tmp"))
 }
 
 #[cfg(test)]
@@ -544,20 +515,6 @@ mod tests {
         assert_eq!(riff_size(0), Some(0));
         assert_eq!(riff_size(u32::MAX as usize), Some(u32::MAX));
         assert_eq!(riff_size(u32::MAX as usize + 1), None);
-    }
-
-    #[test]
-    fn a_temporary_path_is_hidden_and_beside_the_original() {
-        let temp = temp_path(Path::new("/slates/take.wav"));
-
-        assert_eq!(temp, PathBuf::from("/slates/.take.wav.slate-tmp"));
-    }
-
-    #[test]
-    fn a_temporary_path_for_a_path_without_a_file_name_is_still_beside_it() {
-        let temp = temp_path(Path::new("/"));
-
-        assert_eq!(temp, PathBuf::from("/.slate.slate-tmp"));
     }
 
     #[test]
