@@ -81,8 +81,9 @@ impl Journal {
     ///
     /// # Errors
     ///
-    /// Returns [`TaggerError::Io`] when the file cannot be written and
-    /// [`TaggerError::Journal`] when the journal cannot be serialised.
+    /// Returns [`TaggerError::Io`] when the file cannot be written. The
+    /// [`TaggerError::Journal`] branch is defensive: every field of a [`Journal`] serialises
+    /// infallibly, so no input this crate accepts can reach it.
     pub fn write_to(&self, directory: &Path) -> Result<PathBuf, TaggerError> {
         let path = self.path_in(directory);
         let json = serde_json::to_string_pretty(self).map_err(|e| TaggerError::Journal {
@@ -192,9 +193,10 @@ mod tests {
         let mut journal = Journal::new(dir.path(), "2026-11-14T09:00:00Z");
         journal.push("a.wav", "b.wav");
         let path = journal.write_to(dir.path()).expect("first write");
-        // A directory where the temporary file goes fails the rewrite after the point where
-        // a truncating write would already have destroyed the journal.
-        std::fs::create_dir(crate::atomic::temp_path(&path)).expect("block the temp path");
+        // The failure is injected at the temporary path, which a truncating write never
+        // opens.
+        std::fs::create_dir(crate::atomic::temp_path(&path).expect("temp path"))
+            .expect("block the temp path");
         journal.push("c.wav", "d.wav");
 
         let err = journal.write_to(dir.path()).expect_err("blocked");

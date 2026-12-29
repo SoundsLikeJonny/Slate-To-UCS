@@ -177,7 +177,7 @@ export const TranscriptSchema = z.object({
 export const RenamePlanEntrySchema = z.object({
   from: z.string(),
   to: z.string(),
-  skip: z.string().nullable().optional(),
+  skip: z.string().min(1).nullable().optional(),
   reason: z.string().nullable().optional(),
 });
 

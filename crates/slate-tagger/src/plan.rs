@@ -98,12 +98,14 @@ impl SkipReason {
                 format!("another file in this plan also becomes {name}")
             }
             Self::DuplicateSource => "the same file appears twice".to_string(),
-            Self::NoFileName => {
-                "the path has no file name, so an undo could not restore it".to_string()
-            }
-            Self::NonUtf8Name => {
-                "the file name is not valid UTF-8, so an undo could not restore it".to_string()
-            }
+            Self::NoFileName => format!(
+                "{}, so an undo could not restore it",
+                NameProblem::NoFileName.reason()
+            ),
+            Self::NonUtf8Name => format!(
+                "{}, so an undo could not restore it",
+                NameProblem::NotUtf8.reason()
+            ),
         }
     }
 }
@@ -664,6 +666,16 @@ mod tests {
         for reason in &reasons {
             assert!(!reason.describe().is_empty(), "{reason:?} has no sentence");
         }
+    }
+
+    #[test]
+    fn the_skip_sentence_contains_the_shared_reason_text() {
+        assert!(SkipReason::NoFileName
+            .describe()
+            .starts_with(NameProblem::NoFileName.reason()));
+        assert!(SkipReason::NonUtf8Name
+            .describe()
+            .starts_with(NameProblem::NotUtf8.reason()));
     }
 
     #[test]

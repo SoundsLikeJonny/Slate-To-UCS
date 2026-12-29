@@ -239,6 +239,22 @@ describe("RenamePanel", () => {
     ).toBeInTheDocument();
   });
 
+  it("falls back to the skip identifier when the plan gives no reason", async () => {
+    const blocked = entry({ skip: "too_long", reason: null });
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={recording(reply([blocked]))}
+      />,
+    );
+
+    expect(await screen.findByText("Blocked")).toBeInTheDocument();
+    expect(
+      screen.getByText("too_long", { selector: "span.rename__reason" }),
+    ).toBeInTheDocument();
+  });
+
   it("marks only a row that carries a skip as blocked", async () => {
     const blocked = entry({
       from: "/slates/take-02.wav",

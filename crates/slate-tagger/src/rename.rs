@@ -33,9 +33,9 @@ pub struct UndoOutcome {
 /// supported platform; there is no window where a file has neither name. The journal is
 /// written with the first completed rename and rewritten after every later one, so a crash
 /// can leave the newest rename unrecorded while every earlier rename is on disk. A refused
-/// apply and an empty plan write no journal at all, so a folder that was not changed holds
-/// no file that claims otherwise. T046 owns the write-ahead journal that would close the
-/// window between a rename and its record.
+/// apply that renames nothing, and an empty plan, write no journal at all, so a folder that
+/// was not changed holds no file that claims otherwise. T046 owns the write-ahead journal
+/// that would close the window between a rename and its record.
 ///
 /// # Errors
 ///
