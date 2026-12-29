@@ -129,7 +129,7 @@ function PreviewRow({
     .filter((id): id is string => id !== null)
     .join(" ");
   return (
-    <li className={blocked === undefined ? "rename__row" : "rename__row rename__row--blocked"}>
+    <li className={isBlocked ? "rename__row rename__row--blocked" : "rename__row"}>
       <input
         type="checkbox"
         className="rename__include"
@@ -159,12 +159,12 @@ function PreviewRow({
           {row.verdict.reason}
         </p>
       )}
-      {blocked === undefined ? null : (
+      {isBlocked ? (
         <p className="rename__blocked" id={blockedId}>
           <span className="rename__flag">Blocked</span>
           <span className="rename__reason">{blocked.reason ?? blocked.skip}</span>
         </p>
-      )}
+      ) : null}
     </li>
   );
 }

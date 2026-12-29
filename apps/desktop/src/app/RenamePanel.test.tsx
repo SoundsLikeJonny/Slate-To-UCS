@@ -183,6 +183,31 @@ describe("RenamePanel", () => {
     ).toBeInTheDocument();
   });
 
+  it("marks only a row that carries a skip as blocked", async () => {
+    const blocked = entry({
+      from: "/slates/take-02.wav",
+      to: "/slates/take-02_NONE_NONE.wav",
+      skip: "too_long",
+      reason: "name is 300 bytes, over the limit",
+    });
+    render(
+      <RenamePanel
+        rows={[row(), row({ id: "/slates/take-02.wav", fileName: "take-02.wav" })]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={recording(reply([entry(), blocked]))}
+      />,
+    );
+
+    expect(await screen.findByText("Blocked")).toBeInTheDocument();
+    expect(screen.getAllByText("Blocked")).toHaveLength(1);
+    expect(
+      screen.getByRole("checkbox", { name: "Include take-01.wav" }).closest("li"),
+    ).not.toHaveClass("rename__row--blocked");
+    expect(screen.getByRole("checkbox", { name: "Include take-02.wav" }).closest("li")).toHaveClass(
+      "rename__row--blocked",
+    );
+  });
+
   it("shows the actionable and blocked counts", async () => {
     const blocked = entry({ skip: "too_long", reason: "name is 300 bytes, over the limit" });
     render(
