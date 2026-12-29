@@ -246,7 +246,13 @@ node_modules/
 apps/desktop/dist/
 # mdBook output from `mdbook build docs`, produced by the docs workflow.
 docs/book/
-packages/contract/gen/
+# Everything the contract generator writes is a build output, except the two artefacts the
+# drift gate compares against: the digest pin and the generated client. The pattern stops at
+# one level so a negation can re-include them; git cannot re-include a file under an excluded
+# directory.
+packages/contract/gen/*
+!packages/contract/gen/contract.sha256
+!packages/contract/gen/ts/
 
 # Tauri
 apps/desktop/src-tauri/target/

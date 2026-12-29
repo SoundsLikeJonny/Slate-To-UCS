@@ -10,12 +10,14 @@
 
 mod bump;
 mod changelog;
+mod contract_check;
 mod coverage;
 mod docs_check;
 mod fetch_model;
 mod fetch_reaper_sdk;
 mod fuzz;
 mod gen_golden;
+mod hash;
 mod plan_check;
 mod reaper_install;
 mod sync_taxonomy;
@@ -48,6 +50,8 @@ fn main() -> ExitCode {
         "docs-check" => docs_check::run(rest),
         "plan-check" => plan_check::run(rest),
         "gen-golden" => gen_golden::run(rest),
+        "contract-check" => contract_check::run(rest),
+        "contract-gen" => contract_check::run_gen(rest),
         "sync-taxonomy" => sync_taxonomy::run(rest),
         "fetch-reaper-sdk" => fetch_reaper_sdk::run(rest),
         "fetch-whisper" => fetch_model::run_whisper(rest),
@@ -89,6 +93,9 @@ fn usage() -> String {
         "  docs-check            fail on broken relative links in Markdown",
         "  plan-check            fail on a malformed docs/TASKS.md",
         "  gen-golden [--check]  regenerate or verify the conformance corpus",
+        "  contract-check [--no-gen]",
+        "                        fail if the spec, the pin or the generated client drifted",
+        "  contract-gen          rewrite the digest pin and the generated client from the spec",
         "  sync-taxonomy         refresh the bundled UCS CSV and its pinned hash",
         "  fetch-reaper-sdk      download the pinned REAPER extension headers",
         "  fetch-whisper         download the pinned whisper.cpp binary for this host",
@@ -121,6 +128,8 @@ mod tests {
             "docs-check",
             "plan-check",
             "gen-golden",
+            "contract-check",
+            "contract-gen",
             "sync-taxonomy",
             "fetch-reaper-sdk",
             "fetch-whisper",

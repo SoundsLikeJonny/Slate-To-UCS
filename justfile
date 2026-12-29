@@ -27,7 +27,8 @@ setup:
 
 # ---------------------------------------------------------------- checks
 
-check: check-fmt check-clippy check-docs check-plan check-versions check-changelog check-shell check-ui
+check: check-fmt check-clippy check-docs check-plan check-versions check-changelog \
+       check-contract check-shell check-ui
 
 check-fmt:
     cargo fmt --all --check
@@ -49,6 +50,14 @@ check-versions:
 
 check-changelog:
     cargo xtask changelog --check
+
+# The spec digest and the Rust wire types must agree. Needs no Node.
+check-contract:
+    cargo xtask contract-check --no-gen
+
+# The generator must reproduce the committed client byte for byte. Needs pnpm.
+check-contract-gen:
+    cargo xtask contract-check
 
 # The Tauri crate is outside the workspace (ADR-0007), so it needs its own check.
 check-shell:
