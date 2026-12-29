@@ -93,6 +93,9 @@ export function TranscriptEditor({
    * failed predict keeps the draft, so the user's edit survives and Retry resends it.
    */
   async function handleSave(): Promise<void> {
+    if (isSaving) {
+      return;
+    }
     const text = value;
     if (text === (row.transcript ?? "")) {
       setError(null);

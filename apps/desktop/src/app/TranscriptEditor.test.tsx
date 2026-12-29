@@ -279,6 +279,31 @@ describe("TranscriptEditor", () => {
     });
   });
 
+  it("ignores a second save while one is in flight", async () => {
+    const user = userEvent.setup();
+    const calls: string[][] = [];
+    let release: (value: Prediction[]) => void = () => undefined;
+    const client: PredictClient = {
+      predict: (texts: readonly string[]) => {
+        calls.push([...texts]);
+        return new Promise<Prediction[]>((resolve) => {
+          release = resolve;
+        });
+      },
+    };
+    render(<TranscriptEditor row={row()} predict={client} onRowChange={vi.fn()} />);
+
+    await user.type(screen.getByRole("textbox", { name: "Transcript" }), "!");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+
+    expect(calls).toHaveLength(1);
+
+    await act(async () => {
+      release([prediction("NEW")]);
+    });
+  });
+
   it("focuses the editor when e is pressed", async () => {
     const user = userEvent.setup();
     render(<TranscriptEditor row={row()} predict={stubClient()} onRowChange={vi.fn()} />);
