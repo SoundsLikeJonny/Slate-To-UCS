@@ -7,39 +7,17 @@
  * so one edit is one `/predict` request. Only the transcript text is sent: the parsed slate
  * fields stay in the inspector.
  */
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 
-import { resolveAction } from "../lib/keyboard.ts";
-import { failureText, type ReviewRow } from "../lib/queue.ts";
-import { applyPrediction, rePredictChanged, type PredictClient } from "../lib/repredict.ts";
+import { useBinding } from "../lib/keyboard.ts";
+import { applyPrediction, failureText, type ReviewRow } from "../lib/queue.ts";
+import { predictionFor, rePredictChanged, type PredictClient } from "../lib/repredict.ts";
 
 /** The hint under the editor, also its accessible description. */
 export const TRANSCRIPT_HINT = "Ctrl/Cmd+Enter saves and re-predicts this row.";
 
 /** The message a save shows when the app has no engine to call. */
 export const NO_ENGINE = "no engine endpoint configured";
-
-/**
- * Whether a key event came from a field where typing must win over a binding.
- *
- * A select counts as a field: its arrow keys and letters belong to the list, not to the
- * inspector. A contenteditable region counts for the same reason. jsdom does not implement
- * `isContentEditable`, so the attribute is read as well as the property.
- */
-export function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) {
-    return false;
-  }
-  const tag = target.tagName;
-  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
-    return true;
-  }
-  if (target.isContentEditable === true) {
-    return true;
-  }
-  const editable = target.getAttribute("contenteditable");
-  return editable === "" || editable === "true";
-}
 
 /** Props for {@link TranscriptEditor}. */
 export interface TranscriptEditorProps {
@@ -61,28 +39,13 @@ export function TranscriptEditor({
   const [error, setError] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
   const editorRef = useRef<HTMLTextAreaElement>(null);
+  // Bumped by every save and by every revert, so a reply that lands after the user moved on
+  // cannot overwrite the row or the draft the user is now looking at.
+  const saveToken = useRef(0);
 
-  useEffect(() => {
-    function handleKeyDown(event: KeyboardEvent): void {
-      const action = resolveAction({
-        key: event.key,
-        metaKey: event.metaKey,
-        ctrlKey: event.ctrlKey,
-        altKey: event.altKey,
-        shiftKey: event.shiftKey,
-        editable: isEditableTarget(event.target),
-      });
-      if (action !== "edit") {
-        return;
-      }
-      event.preventDefault();
-      editorRef.current?.focus();
-    }
-    document.addEventListener("keydown", handleKeyDown);
-    return () => {
-      document.removeEventListener("keydown", handleKeyDown);
-    };
-  }, []);
+  useBinding("edit", () => {
+    editorRef.current?.focus();
+  });
 
   const value = draft ?? row.transcript ?? "";
 
@@ -90,7 +53,9 @@ export function TranscriptEditor({
    * Commit the draft and re-predict this row.
    *
    * An unchanged transcript costs nothing: no request, and any earlier error is cleared. A
-   * failed predict keeps the draft, so the user's edit survives and Retry resends it.
+   * failed predict keeps the draft, so the user's edit survives and Retry resends it. A reply
+   * that a later save or a revert superseded is dropped, and the draft is cleared only when it
+   * still holds the text that was sent.
    */
   async function handleSave(): Promise<void> {
     if (isSaving) {
@@ -105,14 +70,22 @@ export function TranscriptEditor({
       setError(NO_ENGINE);
       return;
     }
+    const token = saveToken.current + 1;
+    saveToken.current = token;
     setError(null);
     setIsSaving(true);
     try {
       const edited = { ...row, transcript: text };
       const result = await rePredictChanged(predict, [edited], [row.id], () => performance.now());
-      onRowChange({ ...applyPrediction(edited, result.predictions), status: "ready", error: null });
-      setDraft(null);
+      if (saveToken.current !== token) {
+        return;
+      }
+      onRowChange(applyPrediction(edited, predictionFor(result.predictions, row.id)));
+      setDraft((current) => (current === text ? null : current));
     } catch (failure) {
+      if (saveToken.current !== token) {
+        return;
+      }
       setError(failureText(failure));
     } finally {
       setIsSaving(false);
@@ -137,7 +110,9 @@ export function TranscriptEditor({
         onKeyDown={(event) => {
           if (event.key === "Escape") {
             event.preventDefault();
+            saveToken.current += 1;
             setDraft(null);
+            setError(null);
             event.currentTarget.blur();
             return;
           }

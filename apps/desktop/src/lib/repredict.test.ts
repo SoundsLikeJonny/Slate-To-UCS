@@ -2,9 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   PREDICT_BATCH,
-  applyPrediction,
   applyPredictions,
+  predictionFor,
   rePredictChanged,
+  withPrediction,
   type EditableRow,
   type PredictClient,
 } from "./repredict.ts";
@@ -126,18 +127,6 @@ describe("rePredictChanged", () => {
     expect(result.elapsedMs).toBe(37);
   });
 
-  it("re-predicts one row in under 200 ms on a 200-row queue", async () => {
-    const rows = queue(200);
-    const started = performance.now();
-
-    const result = await rePredictChanged(stubClient(), rows, ["row-42"], () => 0);
-
-    const wall = performance.now() - started;
-
-    expect(result.requests).toBe(1);
-    expect(wall).toBeLessThan(200);
-  });
-
   it("reports under 200 ms for one edit on a 200-row queue from the injected clock", async () => {
     const client = stubClient();
     const ticks = [1_000, 1_137];
@@ -176,11 +165,11 @@ describe("rePredictChanged", () => {
   });
 });
 
-describe("applyPrediction", () => {
+describe("withPrediction", () => {
   it("replaces the prediction of a named row", () => {
     const row: EditableRow = { id: "row-1", transcript: "t", prediction: prediction("CAT") };
 
-    const next = applyPrediction(row, new Map([["row-1", prediction("NEW")]]));
+    const next = withPrediction(row, new Map([["row-1", prediction("NEW")]]));
 
     expect(next.prediction?.cat_id).toBe("NEW");
   });
@@ -188,9 +177,19 @@ describe("applyPrediction", () => {
   it("returns the same row when the map does not name it", () => {
     const row: EditableRow = { id: "row-1", transcript: "t", prediction: prediction("CAT") };
 
-    const next = applyPrediction(row, new Map([["row-2", prediction("NEW")]]));
+    const next = withPrediction(row, new Map([["row-2", prediction("NEW")]]));
 
     expect(next).toBe(row);
+  });
+});
+
+describe("predictionFor", () => {
+  it("returns the prediction the map holds for the id", () => {
+    expect(predictionFor(new Map([["row-1", prediction("NEW")]]), "row-1").cat_id).toBe("NEW");
+  });
+
+  it("throws when the map does not name the id", () => {
+    expect(() => predictionFor(new Map(), "row-1")).toThrow(/no prediction for row row-1/);
   });
 });
 

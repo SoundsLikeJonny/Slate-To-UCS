@@ -100,8 +100,10 @@ function rate(value: number | null | undefined): string {
 /**
  * The slate fields the inspector shows, in reading order.
  *
- * Every field {@link SlateFields} defines is listed, so a field the parser did not fill shows
- * an em dash rather than disappearing and leaving the reader unsure whether it was absent.
+ * Every field {@link SlateFields} defines is listed except `raw_text`, so a field the parser
+ * did not fill shows an em dash rather than disappearing and leaving the reader unsure whether
+ * it was absent. `raw_text` is the slate as spoken, which the transcript editor above already
+ * shows, so repeating it here would show the same words twice.
  */
 export function slateFields(slate: SlateFields): SlateField[] {
   return [

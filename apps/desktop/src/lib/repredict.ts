@@ -94,14 +94,35 @@ export async function rePredictChanged(
  * Apply a re-predict result to one row.
  *
  * A row the map does not name keeps its existing prediction, so a caller can pass the
- * whole result without checking membership first.
+ * whole result without checking membership first. This only sets the prediction: the row
+ * status and error belong to `queue.applyPrediction`, which is the one owner of
+ * "prediction, ready, no error".
  */
-export function applyPrediction<T extends EditableRow>(
+export function withPrediction<T extends EditableRow>(
   row: T,
   predictions: ReadonlyMap<string, Prediction>,
 ): T {
   const prediction = predictions.get(row.id);
   return prediction === undefined ? row : { ...row, prediction };
+}
+
+/**
+ * The prediction a re-predict result holds for one row.
+ *
+ * # Errors
+ *
+ * Throws when the map does not name the row, because attaching another row's prediction
+ * would put one file's CatID beside another file's name.
+ */
+export function predictionFor(
+  predictions: ReadonlyMap<string, Prediction>,
+  id: string,
+): Prediction {
+  const prediction = predictions.get(id);
+  if (prediction === undefined) {
+    throw new Error(`no prediction for row ${id}`);
+  }
+  return prediction;
 }
 
 /**
@@ -114,5 +135,5 @@ export function applyPredictions(
   rows: readonly EditableRow[],
   predictions: ReadonlyMap<string, Prediction>,
 ): EditableRow[] {
-  return rows.map((row) => applyPrediction(row, predictions));
+  return rows.map((row) => withPrediction(row, predictions));
 }

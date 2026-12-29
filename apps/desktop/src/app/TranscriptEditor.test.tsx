@@ -2,7 +2,7 @@ import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
-import { TranscriptEditor, isEditableTarget } from "./TranscriptEditor.tsx";
+import { TranscriptEditor } from "./TranscriptEditor.tsx";
 import type { ReviewRow } from "../lib/queue.ts";
 import type { PredictClient } from "../lib/repredict.ts";
 import type { Prediction } from "../lib/schema.ts";
@@ -61,50 +61,6 @@ function flakyClient(): PredictClient & { readonly calls: string[][] } {
     },
   };
 }
-
-describe("isEditableTarget", () => {
-  it("accepts an input", () => {
-    expect(isEditableTarget(document.createElement("input"))).toBe(true);
-  });
-
-  it("accepts a textarea", () => {
-    expect(isEditableTarget(document.createElement("textarea"))).toBe(true);
-  });
-
-  it("accepts a select", () => {
-    expect(isEditableTarget(document.createElement("select"))).toBe(true);
-  });
-
-  it("accepts a contenteditable element", () => {
-    const element = document.createElement("div");
-    element.setAttribute("contenteditable", "true");
-    expect(isEditableTarget(element)).toBe(true);
-  });
-
-  it("accepts a contenteditable element with an empty attribute", () => {
-    const element = document.createElement("div");
-    element.setAttribute("contenteditable", "");
-    expect(isEditableTarget(element)).toBe(true);
-  });
-
-  it("rejects a contenteditable element that is switched off", () => {
-    const element = document.createElement("div");
-    element.setAttribute("contenteditable", "false");
-    expect(isEditableTarget(element)).toBe(false);
-  });
-
-  it("rejects a plain element", () => {
-    expect(isEditableTarget(document.createElement("div"))).toBe(false);
-  });
-
-  it("rejects a null target", () => {
-    expect(isEditableTarget(null)).toBe(false);
-  });
-
-  it("rejects a target that is not an element", () => {
-    expect(isEditableTarget(document)).toBe(false);
-  });
-});
 
 describe("TranscriptEditor", () => {
   it("renders the transcript in an editable textarea", () => {
@@ -304,6 +260,80 @@ describe("TranscriptEditor", () => {
     });
   });
 
+  it("keeps an edit typed while the previous save is in flight", async () => {
+    const user = userEvent.setup();
+    const calls: string[][] = [];
+    let release: (value: Prediction[]) => void = () => undefined;
+    const client: PredictClient = {
+      predict: (texts: readonly string[]) => {
+        calls.push([...texts]);
+        return new Promise<Prediction[]>((resolve) => {
+          release = resolve;
+        });
+      },
+    };
+    const onRowChange = vi.fn();
+    render(<TranscriptEditor row={row()} predict={client} onRowChange={onRowChange} />);
+
+    const editor = screen.getByRole("textbox", { name: "Transcript" });
+    await user.type(editor, " loud");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.type(editor, "er");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+
+    await act(async () => {
+      release([prediction("NEW")]);
+    });
+
+    expect(calls).toHaveLength(1);
+    expect(editor).toHaveValue("door creak louder");
+    expect(onRowChange).toHaveBeenCalledWith(
+      expect.objectContaining({ transcript: "door creak loud" }),
+    );
+  });
+
+  it("does not apply a save that Escape reverted", async () => {
+    const user = userEvent.setup();
+    let release: (value: Prediction[]) => void = () => undefined;
+    const client: PredictClient = {
+      predict: () =>
+        new Promise<Prediction[]>((resolve) => {
+          release = resolve;
+        }),
+    };
+    const onRowChange = vi.fn();
+    render(<TranscriptEditor row={row()} predict={client} onRowChange={onRowChange} />);
+
+    const editor = screen.getByRole("textbox", { name: "Transcript" });
+    await user.type(editor, " loud");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Escape}");
+
+    await act(async () => {
+      release([prediction("NEW")]);
+    });
+
+    expect(onRowChange).not.toHaveBeenCalled();
+    expect(editor).toHaveValue("door creak");
+  });
+
+  it("clears the error when Escape reverts the draft", async () => {
+    const user = userEvent.setup();
+    const client: PredictClient = { predict: () => Promise.reject(new Error("transport closed")) };
+    render(<TranscriptEditor row={row()} predict={client} onRowChange={vi.fn()} />);
+
+    const editor = screen.getByRole("textbox", { name: "Transcript" });
+    await user.type(editor, " loud");
+    await user.click(screen.getByRole("button", { name: "Save transcript" }));
+    expect(screen.getByRole("alert")).toHaveTextContent("transport closed");
+
+    await user.click(editor);
+    await user.keyboard("{Escape}");
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+  });
+
   it("focuses the editor when e is pressed", async () => {
     const user = userEvent.setup();
     render(<TranscriptEditor row={row()} predict={stubClient()} onRowChange={vi.fn()} />);
@@ -337,14 +367,22 @@ describe("TranscriptEditor", () => {
     expect(editor).not.toHaveFocus();
   });
 
-  it("stops listening for e after unmount", async () => {
-    const user = userEvent.setup();
+  it("removes its key listener on unmount", () => {
+    const add = vi.spyOn(document, "addEventListener");
+    const remove = vi.spyOn(document, "removeEventListener");
     const { unmount } = render(
       <TranscriptEditor row={row()} predict={stubClient()} onRowChange={vi.fn()} />,
     );
 
+    const added = add.mock.calls.filter((call) => call[0] === "keydown");
     unmount();
+    const removed = remove.mock.calls.filter((call) => call[0] === "keydown");
 
-    await expect(user.keyboard("e")).resolves.toBeUndefined();
+    expect(added).toHaveLength(1);
+    expect(removed).toHaveLength(1);
+    expect(removed[0]?.[1]).toBe(added[0]?.[1]);
+
+    add.mockRestore();
+    remove.mockRestore();
   });
 });

@@ -13,6 +13,7 @@ import { ErrorBoundary } from "./app/ErrorBoundary.tsx";
 import { AboutPanel } from "./app/About.tsx";
 import { ExportPanel } from "./app/ExportPanel.tsx";
 import { Inspector } from "./app/Inspector.tsx";
+import { NO_ENGINE } from "./app/TranscriptEditor.tsx";
 import {
   IDLE_SCAN,
   IDLE_TRANSCRIPTION,
@@ -211,7 +212,7 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
 
   useEffect(() => {
     if (client === undefined) {
-      setStatus({ state: "unavailable", reason: "no engine endpoint configured" });
+      setStatus({ state: "unavailable", reason: NO_ENGINE });
       return;
     }
     let cancelled = false;

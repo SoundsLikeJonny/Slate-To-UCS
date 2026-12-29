@@ -13,7 +13,12 @@ import {
 } from "./Inspector.tsx";
 import type { ReviewRow } from "../lib/queue.ts";
 import type { PredictClient } from "../lib/repredict.ts";
-import type { Prediction, SlateFields, TaxonomyEntry } from "../lib/schema.ts";
+import {
+  SlateFieldsSchema,
+  type Prediction,
+  type SlateFields,
+  type TaxonomyEntry,
+} from "../lib/schema.ts";
 
 function prediction(overrides: Partial<Prediction> = {}): Prediction {
   return {
@@ -171,26 +176,16 @@ describe("searchTaxonomy", () => {
 });
 
 describe("slateFields", () => {
-  it("lists every field the schema defines", () => {
-    expect(slateFields(SLATE).map((field) => field.label)).toEqual([
-      "Description",
-      "Project",
-      "Location",
-      "Scene",
-      "Take",
-      "Slate",
-      "Perspective",
-      "Microphones",
-      "Mic types",
-      "Mic setup",
-      "Recorder",
-      "Sample rate",
-      "Bit depth",
-      "Date",
-      "Creator",
-      "Notes",
-      "Unparsed",
-    ]);
+  it("lists one field per schema key except the raw text", () => {
+    const keys = Object.keys(SlateFieldsSchema.shape).filter((key) => key !== "raw_text");
+
+    const labels = slateFields(SLATE).map((field) => field.label.toLowerCase());
+
+    expect([...labels].sort()).toEqual(keys.map((key) => key.split("_").join(" ")).sort());
+  });
+
+  it("does not show the raw text, which the transcript editor already shows", () => {
+    expect(slateFields(SLATE).map((field) => field.label)).not.toContain("Raw text");
   });
 
   it("joins a list field with a comma", () => {
