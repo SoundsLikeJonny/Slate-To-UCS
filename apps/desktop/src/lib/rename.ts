@@ -1,0 +1,330 @@
+/**
+ * The rename preview: what each row would be called, and what stops it.
+ *
+ * Everything here is a pure function over plain data, so the diff, the include and exclude
+ * flags, the name edits and the blocked grouping are testable without rendering a component.
+ * `app/RenamePanel.tsx` only calls into this module and renders the result.
+ *
+ * The plan itself is the tagger's, reached over `POST /rename/plan`. This module never
+ * decides whether a name is acceptable: it builds the request and reads the reply, so the
+ * preview and the apply that follows it cannot disagree about a collision.
+ */
+import {
+  filenameFromSettings,
+  validateFilename,
+  type FilenameDefaults,
+  type FilenameVerdict,
+} from "./filename.ts";
+import type { ReviewRow } from "./queue.ts";
+import type { RenamePlanEntry, RenamePlanReply } from "./schema.ts";
+
+/** One `{from, to}` pair, the shape `POST /rename/plan` takes. */
+export interface RenameRequest {
+  /** The file as it is on disk. */
+  readonly from: string;
+  /** The desired file name, without a directory. */
+  readonly to: string;
+}
+
+/** The body `POST /rename/plan` takes. */
+export interface RenamePlanRequest {
+  /** The one folder the plan applies to. */
+  readonly directory: string;
+  /** One request per included row, in preview order. */
+  readonly requests: readonly RenameRequest[];
+  /** Whether a desired name may contain a subdirectory. T022 never allows one. */
+  readonly allow_subfolders: boolean;
+}
+
+/** The call the panel makes to plan a dry run, injected so a test needs no IPC bridge. */
+export type RenamePlanner = (request: RenamePlanRequest) => Promise<RenamePlanReply>;
+
+/** One row of the preview, as the user has left it. */
+export interface RenameRow {
+  /** Stable identity: the absolute path, which is the plan's `from`. */
+  readonly id: string;
+  /** The name the file has now. */
+  readonly fileName: string;
+  /** Whether the row is part of the plan. */
+  readonly included: boolean;
+  /** The name the row would get, built or edited. */
+  readonly name: string;
+  /** What {@link validateFilename} says about {@link name}. */
+  readonly verdict: FilenameVerdict;
+}
+
+/** What the user changed about one row. An absent field keeps the built value. */
+export interface RenameEdit {
+  /** Whether the row is part of the plan. */
+  readonly included?: boolean;
+  /** The name the row would get. */
+  readonly name?: string;
+}
+
+/** One row as the panel renders it: the old name, the new name and the changed span. */
+export interface NameDiff {
+  /** The name the file has now. */
+  readonly from: string;
+  /** The name it would get. */
+  readonly to: string;
+  /** Whether the two names differ. */
+  readonly differs: boolean;
+  /** The head both names share. */
+  readonly prefix: string;
+  /** The part of the old name that changed. */
+  readonly fromChanged: string;
+  /** The part of the new name that changed. */
+  readonly toChanged: string;
+  /** The tail both names share. */
+  readonly suffix: string;
+}
+
+/** One skip identifier, with every row the plan blocked for it. */
+export interface BlockedGroup {
+  /** The identifier the tagger reported, for example `collision_within_plan`. */
+  readonly skip: string;
+  /** The sentence the summary shows for the identifier. */
+  readonly label: string;
+  /** How many rows carry the identifier. */
+  readonly count: number;
+  /** The distinct reasons the tagger gave, in the order the plan reported them. */
+  readonly reasons: readonly string[];
+}
+
+/** The counts and the reasons above the row list. */
+export interface RenameSummary {
+  /** How many rows the plan would rename. */
+  readonly actionable: number;
+  /** How many rows the plan would leave alone. */
+  readonly blocked: number;
+  /** The blocked rows, grouped by skip identifier. */
+  readonly groups: readonly BlockedGroup[];
+}
+
+/** The sentence the summary shows for a skip identifier. */
+const SKIP_LABELS: Readonly<Record<string, string>> = {
+  unchanged: "Already has this name",
+  invalid_name: "Invalid name",
+  too_long: "Name is too long",
+  subfolder: "Name contains a folder",
+  collision_with_existing: "Name already exists",
+  collision_within_plan: "Two rows want the same name",
+  duplicate_source: "Same file twice",
+};
+
+/**
+ * The sentence for a skip identifier.
+ *
+ * An identifier this build does not know is shown as itself rather than as a blank cell, so
+ * a tagger that adds a reason still tells the recordist something.
+ */
+export function skipLabel(skip: string): string {
+  return SKIP_LABELS[skip] ?? skip;
+}
+
+/**
+ * The folder a path sits in, or `null` when it names no folder.
+ *
+ * Both separators are read, because the queue holds paths from whichever platform the app
+ * runs on. A drive root keeps its separator, so `C:\a.wav` sits in `C:\` and not in `C:`.
+ */
+export function parentDirectory(path: string): string | null {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (cut < 0) {
+    return null;
+  }
+  if (cut === 0) {
+    return path.startsWith("/") ? "/" : null;
+  }
+  const parent = path.slice(0, cut);
+  return parent.endsWith(":") ? `${parent}\\` : parent;
+}
+
+/**
+ * The one folder every path sits in, or `null` when they do not share one.
+ *
+ * A plan applies to one directory, and the tagger joins each desired name onto it, so a
+ * queue that spans two folders cannot be planned as one. Reporting `null` lets the panel say
+ * so instead of writing every name into the first folder.
+ */
+export function commonDirectory(paths: readonly string[]): string | null {
+  const first = paths[0];
+  if (first === undefined) {
+    return null;
+  }
+  const directory = parentDirectory(first);
+  if (directory === null) {
+    return null;
+  }
+  return paths.every((path) => parentDirectory(path) === directory) ? directory : null;
+}
+
+/** One preview row, with its verdict read from its name. */
+function rowOf(id: string, fileName: string, included: boolean, name: string): RenameRow {
+  return { id, fileName, included, name, verdict: validateFilename(name) };
+}
+
+/**
+ * Build one preview row per predicted row, in queue order.
+ *
+ * A row with no prediction has no CatID to build a name from, so it is left out and counted
+ * by {@link unpredictedCount}. The name comes from the settings-derived defaults, so the
+ * creator and source the recordist set are the ones the preview shows.
+ */
+export function renameRows(
+  rows: readonly ReviewRow[],
+  defaults: FilenameDefaults,
+): RenameRow[] {
+  const preview: RenameRow[] = [];
+  for (const row of rows) {
+    const prediction = row.prediction;
+    if (prediction === null) {
+      continue;
+    }
+    const name = filenameFromSettings(
+      { catId: prediction.cat_id, fxName: prediction.fx_name ?? prediction.cat_short },
+      defaults,
+    );
+    preview.push(rowOf(row.id, row.fileName, true, name));
+  }
+  return preview;
+}
+
+/** How many rows have no prediction, so the panel can say what it left out. */
+export function unpredictedCount(rows: readonly ReviewRow[]): number {
+  return rows.filter((row) => row.prediction === null).length;
+}
+
+/**
+ * Apply the user's edits to the built rows.
+ *
+ * The verdict is recomputed from the final name, so an edit that makes a name invalid shows
+ * its reason at once. An edit for a row the base list no longer holds is ignored: the row is
+ * gone from the queue, and a stale edit must not resurrect it.
+ */
+export function applyEdits(
+  base: readonly RenameRow[],
+  edits: ReadonlyMap<string, RenameEdit>,
+): RenameRow[] {
+  return base.map((row) => {
+    const edit = edits.get(row.id);
+    if (edit === undefined) {
+      return row;
+    }
+    return rowOf(row.id, row.fileName, edit.included ?? row.included, edit.name ?? row.name);
+  });
+}
+
+/** Record one edit, leaving the map it was given unchanged. */
+export function withEdit(
+  edits: ReadonlyMap<string, RenameEdit>,
+  id: string,
+  edit: RenameEdit,
+): ReadonlyMap<string, RenameEdit> {
+  const next = new Map(edits);
+  next.set(id, { ...edits.get(id), ...edit });
+  return next;
+}
+
+/**
+ * One request per included row, in preview order.
+ *
+ * A name the local validator rejects is still sent, because the tagger owns the rules: it
+ * also refuses reserved device names, over-long names and a name that escapes the folder.
+ * Sending the row keeps one authority for "blocked" and shows the recordist what an apply
+ * would do with that name.
+ */
+export function renameRequests(rows: readonly RenameRow[]): RenameRequest[] {
+  return rows
+    .filter((row) => row.included)
+    .map((row) => ({ from: row.id, to: row.name }));
+}
+
+/** The body `POST /rename/plan` takes for these rows. */
+export function planRequest(
+  directory: string,
+  rows: readonly RenameRow[],
+): RenamePlanRequest {
+  return { directory, requests: renameRequests(rows), allow_subfolders: false };
+}
+
+/**
+ * The changed span of two names.
+ *
+ * The shared head and tail are kept out of the marked part, so a long name shows only the
+ * characters that moved. The two spans never overlap: the tail search stops where the head
+ * ended, so a name that is a prefix of the other marks the whole added part.
+ */
+export function nameDiff(from: string, to: string): NameDiff {
+  if (from === to) {
+    return { from, to, differs: false, prefix: from, fromChanged: "", toChanged: "", suffix: "" };
+  }
+  const limit = Math.min(from.length, to.length);
+  let head = 0;
+  while (head < limit && from[head] === to[head]) {
+    head += 1;
+  }
+  let tail = 0;
+  while (tail < limit - head && from[from.length - 1 - tail] === to[to.length - 1 - tail]) {
+    tail += 1;
+  }
+  return {
+    from,
+    to,
+    differs: true,
+    prefix: from.slice(0, head),
+    fromChanged: from.slice(head, from.length - tail),
+    toChanged: to.slice(head, to.length - tail),
+    suffix: tail === 0 ? "" : from.slice(from.length - tail),
+  };
+}
+
+/**
+ * Group the blocked entries by skip identifier, in the order the plan reported them.
+ *
+ * A group keeps every distinct reason, because one identifier can carry several: an invalid
+ * name reports the character it refused, so two rows can be blocked for different reasons
+ * under the same identifier.
+ */
+export function blockedGroups(entries: readonly RenamePlanEntry[]): BlockedGroup[] {
+  const groups = new Map<string, { count: number; reasons: string[] }>();
+  for (const entry of entries) {
+    const skip = entry.skip;
+    if (skip === null || skip === undefined) {
+      continue;
+    }
+    const reason = entry.reason ?? skip;
+    const group = groups.get(skip);
+    if (group === undefined) {
+      groups.set(skip, { count: 1, reasons: [reason] });
+      continue;
+    }
+    group.count += 1;
+    if (!group.reasons.includes(reason)) {
+      group.reasons.push(reason);
+    }
+  }
+  return [...groups].map(([skip, group]) => ({
+    skip,
+    label: skipLabel(skip),
+    count: group.count,
+    reasons: group.reasons,
+  }));
+}
+
+/**
+ * Count the plan's rows and group the blocked ones.
+ *
+ * The counts come from the entries rather than from the reply's own totals, so the summary
+ * cannot disagree with the rows the panel lists.
+ */
+export function summarisePlan(reply: RenamePlanReply): RenameSummary {
+  const blocked = reply.entries.filter(
+    (entry) => entry.skip !== null && entry.skip !== undefined,
+  ).length;
+  return {
+    actionable: reply.entries.length - blocked,
+    blocked,
+    groups: blockedGroups(reply.entries),
+  };
+}

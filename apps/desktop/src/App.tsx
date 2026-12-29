@@ -4,7 +4,8 @@
  * The shell touches the engine in four places, all through the typed client: the status bar
  * probes health, the inspector's taxonomy loads once health reports a warm engine, the
  * queue's scan control picks a folder, scans it and probes every file it found, and the
- * queue's transcribe control runs the transcription driver over the rows. A contract
+ * queue's transcribe control runs the transcription driver over the rows. The rename preview
+ * plans through the shell's `rename_plan` route, which that panel calls itself. A contract
  * mismatch shows up as a red status with the reason rather than as a blank window.
  */
 import { useEffect, useRef, useState } from "react";
@@ -14,6 +15,7 @@ import { AboutPanel } from "./app/About.tsx";
 import { ExportPanel } from "./app/ExportPanel.tsx";
 import { Inspector } from "./app/Inspector.tsx";
 import { NO_ENGINE } from "./app/TranscriptEditor.tsx";
+import { RenamePanel } from "./app/RenamePanel.tsx";
 import {
   IDLE_SCAN,
   IDLE_TRANSCRIPTION,
@@ -481,6 +483,7 @@ export function App({
                     }}
                   />
                   <ExportPanel rows={rows} onExport={() => undefined} />
+                  <RenamePanel rows={rows} storage={store} />
                 </>
               }
               side={

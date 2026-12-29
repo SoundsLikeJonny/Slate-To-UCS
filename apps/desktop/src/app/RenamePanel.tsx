@@ -1,0 +1,261 @@
+/**
+ * The rename preview: the old name, the new name and what stops each row.
+ *
+ * The panel is a dry run. It plans through `POST /rename/plan`, which reaches the tagger's
+ * planner over IPC, and it has no apply control: apply, the journal and undo are T023. Every
+ * rule lives in `lib/rename.ts`, so this file only renders.
+ *
+ * The settings are read once through `settingsAccess`, which is the accessor the rename
+ * screens consume, so the creator and source in the preview are the ones the recordist set.
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+
+import { IPC_ENDPOINT, ipcFetch } from "../lib/ipc.ts";
+import { failureText, type ReviewRow } from "../lib/queue.ts";
+import {
+  applyEdits,
+  commonDirectory,
+  nameDiff,
+  planRequest,
+  renameRows,
+  summarisePlan,
+  unpredictedCount,
+  withEdit,
+  type RenameEdit,
+  type RenamePlanner,
+  type RenameRow,
+} from "../lib/rename.ts";
+import {
+  RenamePlanReplySchema,
+  type RenamePlanEntry,
+  type RenamePlanReply,
+} from "../lib/schema.ts";
+import { settingsAccess, type SettingsStorage } from "../lib/settings-store.ts";
+
+/**
+ * Plan a dry run over IPC.
+ *
+ * The shell's `rename_plan` command validates the reply against the same schema, so a shape
+ * mismatch is reported here as a failed plan rather than as a blank row list.
+ */
+export const planRenamesOverIpc: RenamePlanner = async (request) => {
+  const response = await ipcFetch(`${IPC_ENDPOINT.baseUrl}/rename/plan`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(request),
+  });
+  const payload: unknown = await response.json();
+  if (!response.ok) {
+    const message = (payload as { message?: unknown }).message;
+    throw new Error(
+      typeof message === "string" ? message : `rename_plan returned ${response.status}`,
+    );
+  }
+  const parsed = RenamePlanReplySchema.safeParse(payload);
+  if (!parsed.success) {
+    throw new Error("the rename_plan reply did not match the contract");
+  }
+  return parsed.data;
+};
+
+/** Where the plan call has got to. */
+type PlanState =
+  | { readonly state: "idle" }
+  | { readonly state: "planning" }
+  | { readonly state: "planned"; readonly reply: RenamePlanReply }
+  | { readonly state: "failed"; readonly reason: string };
+
+/** Props for {@link RenamePanel}. */
+export interface RenamePanelProps {
+  /** The queue, in queue order. */
+  readonly rows: readonly ReviewRow[];
+  /** Where the settings are read. Defaults to the webview's storage. */
+  readonly storage?: SettingsStorage | undefined;
+  /**
+   * The plan call. Defaults to {@link planRenamesOverIpc}.
+   *
+   * It must be stable across renders: a new function on every render would re-plan on every
+   * render.
+   */
+  readonly plan?: RenamePlanner | undefined;
+}
+
+/** The sentence shown when the queue spans more than one folder. */
+export const SPANS_FOLDERS =
+  "The queue spans more than one folder, so it cannot be planned as one rename.";
+
+/** The sentence shown when nothing can be planned yet. */
+export const NO_PREDICTIONS = "No rows have a prediction yet.";
+
+/** The sentence that says the preview touches no file. */
+export const DRY_RUN = "Dry run: nothing is renamed.";
+
+/** How many rows have no prediction, as a sentence. */
+export function unpredictedNotice(count: number): string | null {
+  if (count === 0) {
+    return null;
+  }
+  if (count === 1) {
+    return "1 row has no prediction yet and is not listed.";
+  }
+  return `${count} rows have no prediction yet and are not listed.`;
+}
+
+/** One row of the preview. */
+function PreviewRow({
+  row,
+  blocked,
+  onInclude,
+  onName,
+}: {
+  readonly row: RenameRow;
+  readonly blocked: RenamePlanEntry | undefined;
+  readonly onInclude: (included: boolean) => void;
+  readonly onName: (name: string) => void;
+}): React.ReactElement {
+  const diff = nameDiff(row.fileName, row.name);
+  return (
+    <li className={blocked === undefined ? "rename__row" : "rename__row rename__row--blocked"}>
+      <input
+        type="checkbox"
+        className="rename__include"
+        checked={row.included}
+        aria-label={`Include ${row.fileName}`}
+        onChange={(event) => onInclude(event.target.checked)}
+      />
+      <div className="rename__names">
+        <p className="rename__old">{row.fileName}</p>
+        <p className="rename__new">
+          <span>{diff.prefix}</span>
+          {diff.differs ? <mark className="rename__changed">{diff.toChanged}</mark> : null}
+          <span>{diff.suffix}</span>
+        </p>
+      </div>
+      <input
+        type="text"
+        className="field__input rename__input"
+        value={row.name}
+        aria-label={`New name for ${row.fileName}`}
+        aria-invalid={!row.verdict.ok}
+        onChange={(event) => onName(event.target.value)}
+      />
+      {row.verdict.ok ? null : <p className="field__error">{row.verdict.reason}</p>}
+      {blocked === undefined ? null : (
+        <p className="rename__blocked">
+          <span className="rename__flag">Blocked</span>
+          <span className="rename__reason">{blocked.reason ?? blocked.skip}</span>
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** The rename preview pane. */
+export function RenamePanel({ rows, storage, plan }: RenamePanelProps): React.ReactElement {
+  const [settings] = useState(() => settingsAccess(storage));
+  const [edits, setEdits] = useState<ReadonlyMap<string, RenameEdit>>(() => new Map());
+  const preview = useMemo(
+    () => applyEdits(renameRows(rows, settings.filename), edits),
+    [rows, settings, edits],
+  );
+  const directory = useMemo(() => commonDirectory(preview.map((row) => row.id)), [preview]);
+  const request = useMemo(
+    () => (directory === null ? null : planRequest(directory, preview)),
+    [directory, preview],
+  );
+  const [planState, setPlanState] = useState<PlanState>({ state: "idle" });
+  const planToken = useRef(0);
+  const planner = plan ?? planRenamesOverIpc;
+
+  useEffect(() => {
+    if (request === null || request.requests.length === 0) {
+      // The token moves on so a reply still in flight cannot land on an empty preview.
+      planToken.current += 1;
+      setPlanState((current) => (current.state === "idle" ? current : { state: "idle" }));
+      return;
+    }
+    const token = planToken.current + 1;
+    planToken.current = token;
+    setPlanState({ state: "planning" });
+    void planner(request).then(
+      (reply) => {
+        if (planToken.current === token) setPlanState({ state: "planned", reply });
+      },
+      (error: unknown) => {
+        if (planToken.current === token) {
+          setPlanState({ state: "failed", reason: failureText(error) });
+        }
+      },
+    );
+  }, [request, planner]);
+
+  const blocked = useMemo(() => {
+    const entries = new Map<string, RenamePlanEntry>();
+    if (planState.state !== "planned") {
+      return entries;
+    }
+    for (const entry of planState.reply.entries) {
+      entries.set(entry.from, entry);
+    }
+    return entries;
+  }, [planState]);
+
+  const summary = planState.state === "planned" ? summarisePlan(planState.reply) : null;
+  const unpredicted = unpredictedNotice(unpredictedCount(rows));
+
+  return (
+    <section className="rename" aria-label="Rename preview">
+      <h2 className="rename__title">Rename {preview.length} rows</h2>
+      <p className="field__hint">{DRY_RUN}</p>
+      {unpredicted === null ? null : <p className="field__hint">{unpredicted}</p>}
+      {preview.length === 0 ? (
+        <p className="rename__empty">{NO_PREDICTIONS}</p>
+      ) : directory === null ? (
+        <p className="field__error" role="alert">
+          {SPANS_FOLDERS}
+        </p>
+      ) : (
+        <>
+          {summary === null ? null : (
+            <div className="rename__summary">
+              <p className="rename__counts">
+                {`${summary.actionable} ready, ${summary.blocked} blocked`}
+              </p>
+              {summary.groups.length === 0 ? null : (
+                <ul className="rename__groups">
+                  {summary.groups.map((group) => (
+                    <li className="rename__group" key={group.skip}>
+                      <span className="rename__group-label">{group.label}</span>
+                      <span className="rename__group-count">{group.count}</span>
+                      <span className="rename__group-reason">{group.reasons.join("; ")}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {planState.state === "failed" ? (
+            <p className="field__error" role="alert">
+              The rename plan failed: {planState.reason}
+            </p>
+          ) : null}
+          <ul className="rename__rows">
+            {preview.map((row) => (
+              <PreviewRow
+                key={row.id}
+                row={row}
+                blocked={blocked.get(row.id)}
+                onInclude={(included) => {
+                  setEdits((current) => withEdit(current, row.id, { included }));
+                }}
+                onName={(name) => {
+                  setEdits((current) => withEdit(current, row.id, { name }));
+                }}
+              />
+            ))}
+          </ul>
+        </>
+      )}
+    </section>
+  );
+}

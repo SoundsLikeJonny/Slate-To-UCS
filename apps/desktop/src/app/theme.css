@@ -542,3 +542,154 @@ button {
   display: flex;
   gap: var(--space-1);
 }
+
+/* ----------------------------------------------------------------- rename */
+
+.rename {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-top: 1px solid var(--border);
+}
+
+.rename__title {
+  font-size: 13px;
+  margin: 0;
+}
+
+.rename__empty {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+
+.rename__summary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.rename__counts {
+  margin: 0;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.rename__groups {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 11px;
+}
+
+.rename__group {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.rename__group-label {
+  color: var(--warn);
+  font-weight: 600;
+}
+
+.rename__group-count {
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.rename__group-reason {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.rename__rows {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 40vh;
+  overflow: auto;
+}
+
+.rename__row {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: var(--space-1) var(--space-2);
+  align-items: center;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--bg-sunken);
+}
+
+.rename__row--blocked {
+  border-left: 3px solid var(--warn);
+}
+
+.rename__include {
+  grid-row: span 2;
+}
+
+.rename__names {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.rename__old {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
+
+.rename__new {
+  margin: 0;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.rename__changed {
+  background: transparent;
+  color: var(--accent);
+  font-weight: 600;
+  text-decoration: underline;
+}
+
+.rename__input {
+  grid-column: 2;
+}
+
+.rename__row > .field__error {
+  grid-column: 2;
+  margin: 0;
+}
+
+.rename__blocked {
+  grid-column: 2;
+  margin: 0;
+  display: flex;
+  gap: var(--space-2);
+  font-size: 11px;
+}
+
+.rename__flag {
+  color: var(--warn);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.rename__reason {
+  color: var(--text-muted);
+  overflow-wrap: anywhere;
+}
