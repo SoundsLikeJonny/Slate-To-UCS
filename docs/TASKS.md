@@ -1,4 +1,4 @@
-# Slate-To-UCS — 100-task execution plan
+# Slate-To-UCS — 101-task execution plan
 
 Status: active, 2026-12-25. Companion to [PLAN.md](PLAN.md), [MILESTONES.md](MILESTONES.md) and
 [LAYOUT.md](LAYOUT.md). This is the work queue for agents and contributors. It starts from the
@@ -9,7 +9,7 @@ yet" baseline.
 
 - **Binding rule:** [AGENTS.md](../AGENTS.md) §2.1. Agents work from this plan; the orchestrator is
   [.agents/agents/orchestrator.md](../.agents/agents/orchestrator.md).
-- **Stable IDs:** `T001`–`T100`. Never renumber. If a task is cut, record it in the progress log
+- **Stable IDs:** `T001`–`T101`. Never renumber. If a task is cut, record it in the progress log
   and leave its ID unused.
 - **Order:** phases are ordered by dependency. Start a task only when every task in `Deps` is
   checked `[x]` and no blocker is recorded.
@@ -36,6 +36,7 @@ yet" baseline.
 | REAPER | T065–T078 | extension actions, launcher, scripts and install verified in a real REAPER session |
 | Packaging and release | T079–T092 | sidecar bundled, installers smoke-tested, signing decision executed, offline clean-install verified |
 | Docs and release | T093–T100 | docs complete, refactor parity, full verification, 1.0.0 prepared (owner tags and publishes) |
+| Harness | T101 | an agent drives the real UI in a browser and sees the rendered queue change |
 
 The vertical slice ends at T036, before polish and REAPER work. It is the first milestone where a
 recordist can point at a folder and get UCS-named files back safely.
@@ -169,6 +170,7 @@ recordist can point at a folder and get UCS-named files back safely.
 | T098 | **Refactor filename and path validation parity** — consolidate duplicated validation between `slate-ucs`, `slate-tagger`, `slate-cli` and `apps/desktop/src/lib/filename.ts`; add cross-language parity tests; no behaviour change. | T025, T032, T040 | refactorer | Suite green before and after; parity tests pass; coverage does not drop; `cargo test`; `pnpm --dir apps/desktop test`. | [ ] |
 | T099 | **Full product verification and release readiness audit** — end-to-end verification on a clean install across platforms; run `just check`, `just test`, `just coverage`, `just test-reaper`, `just test-scripts` and packaging tests; list open owner decisions and residual risks. | T092, T093, T094, T095, T096, T097, T098 | rule-auditor | Readiness report; all checks green; open items listed; MILESTONES exit criteria assessed. | [ ] |
 | T100 | **Version 1.0.0 release preparation** `[owner]` — bump to 1.0.0, assemble changelog, update AGENTS.md §11 and release notes; owner tags `v1.0.0` and publishes; verify artifacts. | T099 | implementer | `just bump 1.0.0`; `just changelog 1.0.0`; `cargo xtask verify-versions`; owner tag and published release recorded. | [ ] |
+| T101 | **Browser-driven UI harness** — land `tools/ui_harness/engine.py`, a stand-in `ttucs serve` that answers the routes the desktop client calls with the contract envelopes and adds the CORS a browser needs, plus `docs/guides/ui-harness.md`; so an agent clicks the real UI instead of reasoning from tests. | T019 | implementer | `python3 tools/ui_harness/engine.py --port 8799 --token stub-token` answers `/health` warm and 401 without the token; `agent-browser` opens `http://127.0.0.1:5173/?endpoint=…&token=…` and Scan, Transcribe, Predict, a filter and Cancel each change the rendered queue; `cargo xtask plan-check` and `docs-check` exit 0. | [ ] |
 
 ## Progress log
 
@@ -204,6 +206,7 @@ has run and the PR is open. Format:
 - T018 — done — `cargo test -p slate-shell` 112 passed, `cargo fmt --all --check` exit 0, `cargo clippy -p slate-shell --all-targets -- -D warnings` exit 0, `pnpm --dir apps/desktop test` 650 passed in 18 files, `tsc --noEmit` exit 0, `cargo xtask changelog --gate --changed-files` reports a fragment is present — commits `aaa744a` through `33ee273` on `feat/t018-queue-transcription`, PR #23. Not verified: the manual fixture-folder run, the `#[cfg(windows)]` cancel test (compiled and linted under `x86_64-pc-windows-msvc`, not executed on this Linux host), and no browser render, so the control layout is unverified visually. `aaa744a` alone does not compile: the existing tests call the changed `transcribe_file` signature and those call-site fixes landed in `7d5f495`
 - T019 — done — `pnpm --dir apps/desktop test` 672 passed in 18 files, `tsc --noEmit` exit 0, `cargo xtask changelog --gate --changed-files` reports a fragment is present, `cargo xtask plan-check` exit 0 — commits `236d4c7` through `927a900` on `feat/t019-parse-predict`, PR #24. Not verified: the manual run showing predictions (no `ttucs serve` on this host), the Tauri round-trip, and no browser render, so the badge colours and the Pipeline control group are unverified visually; ESLint and Prettier are not installed, so those gates were not run. The taxonomy load for override search landed in T016/T017, so this task adds no taxonomy code
 - T020 — blocked — depends on T019
+- T101 — done — `python3 tools/ui_harness/engine.py --port 8799 --token stub-token` answered `/health` with `warm: true` and 401 without the token, `agent-browser` opened `http://127.0.0.1:5173/?endpoint=http%3A%2F%2F127.0.0.1%3A8799&token=stub-token` and Scan folder gave 3 rows with `1 skipped · 0 unreadable`, Transcribe gave `3 / 3 transcribed` then Predict `3 / 3 predicted` with badges Confident 2 / Category only 1 / Unknown 0, the Confident filter narrowed the list to 2, and Cancel with `--transcribe-delay 3` left `2 / 3 transcribed` with the third row back to `pending`; a full-page screenshot showed the status bar reading `ttucs 0.4.0-stub · UCS 8.2.1 · warm · offline` — commit on `feat/t101-ui-harness`, PR #25. Not verified: the same pass against a real `ttucs serve` (none on this host), and the Tauri window, which this harness deliberately bypasses. The screenshot also showed a layout defect outside this task's scope: the row confidence overlaps the next row's filename in the queue list
 - T021 — blocked — depends on T017
 - T022 — blocked — depends on T019 and T021
 - T023 — blocked — depends on T022

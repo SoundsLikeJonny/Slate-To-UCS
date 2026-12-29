@@ -373,8 +373,8 @@ As of 2026-12-25:
 - **Planning:** `docs/PLAN.md` revision 2 reconciles the handover brief
   (`ttucs/docs/plans/ttucs-studio.md` in the `ttucs` repository, 2026-11-10) with packaging,
   signing, CI/CD, docs and changelog mechanics. Nineteen sections, phases 0–8. `docs/LAYOUT.md` is
-  the file-level view, `docs/MILESTONES.md` the dated plan, `docs/TASKS.md` the 100-task queue
-  (T001–T100) that agents work from, and `docs/CODE_STYLE.md` and `docs/TESTING.md` the binding
+  the file-level view, `docs/MILESTONES.md` the dated plan, `docs/TASKS.md` the 101-task queue
+  (T001–T101) that agents work from, and `docs/CODE_STYLE.md` and `docs/TESTING.md` the binding
   standards. ADRs 0001–0007 are in `docs/adr/`, the release procedure in
   `docs/release/signing.md` and `docs/release/runbook.md`, and the published site in
   `docs/index.md`, `docs/SUMMARY.md` and `docs/book.toml`.

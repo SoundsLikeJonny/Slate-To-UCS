@@ -14,6 +14,10 @@
 - [CODE_STYLE.md](CODE_STYLE.md)
 - [TESTING.md](TESTING.md)
 
+# Guides
+
+- [ui-harness.md](guides/ui-harness.md)
+
 # Release
 
 - [signing.md](release/signing.md)
