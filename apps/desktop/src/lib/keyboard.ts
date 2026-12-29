@@ -3,8 +3,11 @@
  *
  * Every action here is also reachable with the mouse; this module only decides what a
  * key press means. Resolution is a pure function of the event, so the whole table is
- * testable without a DOM.
+ * testable without a DOM. {@link useBinding} is the one place a component subscribes to
+ * the table, so a second handler for the same action extends this module rather than
+ * adding another document listener.
  */
+import { useEffect, useRef } from "react";
 
 /** The actions a key press can trigger. */
 export type Action =
@@ -99,6 +102,65 @@ export function resolveAction(event: KeyEventLike): Action | null {
   }
   const letter = event.key.toLowerCase();
   return LETTER_ACTIONS[letter] ?? null;
+}
+
+/**
+ * Whether a key event came from a field where typing must win over a binding.
+ *
+ * A select counts as a field: its arrow keys and letters belong to the list, not to the
+ * inspector. A contenteditable region counts for the same reason. jsdom does not implement
+ * `isContentEditable`, so the attribute is read as well as the property.
+ */
+export function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  const tag = target.tagName;
+  if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") {
+    return true;
+  }
+  if (target.isContentEditable === true) {
+    return true;
+  }
+  const editable = target.getAttribute("contenteditable");
+  return editable === "" || editable === "true";
+}
+
+/**
+ * Run `handler` when the user presses a key bound to `action`.
+ *
+ * The listener sits on the document, so a binding works wherever focus is, and it is removed
+ * on unmount. The handler is read through a ref, so a caller can pass an inline closure
+ * without resubscribing on every render.
+ */
+export function useBinding(action: Action, handler: () => void): void {
+  const handlerRef = useRef(handler);
+
+  useEffect(() => {
+    handlerRef.current = handler;
+  }, [handler]);
+
+  useEffect(() => {
+    function handleKeyDown(event: KeyboardEvent): void {
+      const resolved = resolveAction({
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        editable: isEditableTarget(event.target),
+      });
+      if (resolved !== action) {
+        return;
+      }
+      event.preventDefault();
+      handlerRef.current();
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [action]);
 }
 
 /**

@@ -14,6 +14,7 @@ import {
   effectiveConfidence,
   effectiveDecision,
   failRow,
+  failureText,
   filterCounts,
   filterLabel,
   filterRows,
@@ -701,6 +702,16 @@ function awaiting(id: string): ReviewRow {
     status: "predicting",
   });
 }
+
+describe("failureText", () => {
+  it("uses the message of an Error", () => {
+    expect(failureText(new Error("transport closed"))).toBe("transport closed");
+  });
+
+  it("stringifies a value that is not an Error", () => {
+    expect(failureText("boom")).toBe("boom");
+  });
+});
 
 describe("applyPrediction", () => {
   it("records the answer and marks the row ready", () => {

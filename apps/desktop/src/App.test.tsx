@@ -876,6 +876,8 @@ describe("Inspector taxonomy completeness", () => {
         isTaxonomyComplete={false}
         onOverride={() => undefined}
         onClearOverride={() => undefined}
+        predict={null}
+        onRowChange={() => undefined}
         onFilenameChange={() => undefined}
       />,
     );
@@ -891,6 +893,8 @@ describe("Inspector taxonomy completeness", () => {
         isTaxonomyComplete
         onOverride={() => undefined}
         onClearOverride={() => undefined}
+        predict={null}
+        onRowChange={() => undefined}
         onFilenameChange={() => undefined}
       />,
     );

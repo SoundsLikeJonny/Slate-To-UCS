@@ -334,7 +334,7 @@ export function transcriptionProgress(rows: readonly ReviewRow[]): {
 }
 
 /** The message a failed engine call carries, for the row's error text. */
-function failureText(error: unknown): string {
+export function failureText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
