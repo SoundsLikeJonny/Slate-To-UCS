@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   PREDICT_BATCH,
+  applyPrediction,
   applyPredictions,
   rePredictChanged,
   type EditableRow,
@@ -137,6 +138,18 @@ describe("rePredictChanged", () => {
     expect(wall).toBeLessThan(200);
   });
 
+  it("reports under 200 ms for one edit on a 200-row queue from the injected clock", async () => {
+    const client = stubClient();
+    const ticks = [1_000, 1_137];
+    const now = (): number => ticks.shift() ?? 1_137;
+
+    const result = await rePredictChanged(client, queue(200), ["row-42"], now);
+
+    expect(result.requests).toBe(1);
+    expect(client.calls).toHaveLength(1);
+    expect(result.elapsedMs).toBeLessThan(200);
+  });
+
   it("throws when the engine returns the wrong number of predictions", async () => {
     const client: PredictClient = { predict: () => Promise.resolve([]) };
 
@@ -160,6 +173,24 @@ describe("rePredictChanged", () => {
     await rePredictChanged(stubClient(), rows, ["row-1"], () => 0);
 
     expect(rows.map((row) => row.prediction?.cat_id)).toEqual(before);
+  });
+});
+
+describe("applyPrediction", () => {
+  it("replaces the prediction of a named row", () => {
+    const row: EditableRow = { id: "row-1", transcript: "t", prediction: prediction("CAT") };
+
+    const next = applyPrediction(row, new Map([["row-1", prediction("NEW")]]));
+
+    expect(next.prediction?.cat_id).toBe("NEW");
+  });
+
+  it("returns the same row when the map does not name it", () => {
+    const row: EditableRow = { id: "row-1", transcript: "t", prediction: prediction("CAT") };
+
+    const next = applyPrediction(row, new Map([["row-2", prediction("NEW")]]));
+
+    expect(next).toBe(row);
   });
 });
 

@@ -427,6 +427,8 @@ export function App({ client, taxonomy: initialTaxonomy = [] }: AppProps): React
                   row={selected}
                   taxonomy={taxonomy}
                   isTaxonomyComplete={isTaxonomyComplete}
+                  predict={client ?? null}
+                  onRowChange={replaceRow}
                   onOverride={(entry) => {
                     if (selected !== null) replaceRow(applyOverride(selected, entry));
                   }}

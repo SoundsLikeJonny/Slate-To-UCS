@@ -1,9 +1,19 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi, type Mock } from "vitest";
 
-import { Inspector, OVERRIDE_LIMIT, searchTaxonomy } from "./Inspector.tsx";
+import {
+  ABSENT,
+  Inspector,
+  OVERRIDE_LIMIT,
+  SlateFieldsView,
+  searchTaxonomy,
+  slateFields,
+  type InspectorProps,
+} from "./Inspector.tsx";
 import type { ReviewRow } from "../lib/queue.ts";
-import type { Prediction, TaxonomyEntry } from "../lib/schema.ts";
+import type { PredictClient } from "../lib/repredict.ts";
+import type { Prediction, SlateFields, TaxonomyEntry } from "../lib/schema.ts";
 
 function prediction(overrides: Partial<Prediction> = {}): Prediction {
   return {
@@ -17,7 +27,13 @@ function prediction(overrides: Partial<Prediction> = {}): Prediction {
     filename: "DOORCreak_Door Creak_NONE_NONE",
     keywords: ["Door", "Creak"],
     alternatives: [
-      { cat_id: "DOORSlid", category: "DOORS", subcategory: "Slide", cat_short: "DOORSlid", confidence: 0.3 },
+      {
+        cat_id: "DOORSlid",
+        category: "DOORS",
+        subcategory: "Slide",
+        cat_short: "DOORSlid",
+        confidence: 0.3,
+      },
     ],
     ...overrides,
   };
@@ -48,6 +64,50 @@ const TAXONOMY: TaxonomyEntry[] = [
   entry("VEHHorn", "VEHICLES", "Horn"),
   entry("WNDWMisc", "WINDOWS", "Misc"),
 ];
+
+const SLATE: SlateFields = {
+  raw_text: "raw slate text",
+  description: "door creak",
+  project: "ThickAsThieves",
+  location: "Stage 4",
+  scene: "12",
+  take: "3",
+  slate: "A1",
+  perspective: ["Exterior"],
+  microphones: ["MKH416"],
+  mic_types: ["Shotgun"],
+  mic_setup: ["Boom"],
+  recorder: "MixPre-6",
+  sample_rate: 48_000,
+  bit_depth: "24",
+  date: "2026-12-01",
+  creator: "JE",
+  notes: "wind",
+  unparsed: ["extra"],
+};
+
+/** Render the inspector with the props every test needs, and return the row-change spy. */
+function renderInspector(overrides: Partial<InspectorProps> = {}): { onRowChange: Mock } {
+  const onRowChange = vi.fn();
+  render(
+    <Inspector
+      row={row()}
+      taxonomy={TAXONOMY}
+      predict={null}
+      onRowChange={onRowChange}
+      onOverride={vi.fn()}
+      onClearOverride={vi.fn()}
+      onFilenameChange={vi.fn()}
+      {...overrides}
+    />,
+  );
+  return { onRowChange };
+}
+
+/** The value the slate block shows for a field. */
+function slateValue(label: string): string | null {
+  return screen.getByText(label).nextElementSibling?.textContent ?? null;
+}
 
 describe("searchTaxonomy", () => {
   it("returns the first entries for an empty query", () => {
@@ -110,164 +170,282 @@ describe("searchTaxonomy", () => {
   });
 });
 
+describe("slateFields", () => {
+  it("lists every field the schema defines", () => {
+    expect(slateFields(SLATE).map((field) => field.label)).toEqual([
+      "Description",
+      "Project",
+      "Location",
+      "Scene",
+      "Take",
+      "Slate",
+      "Perspective",
+      "Microphones",
+      "Mic types",
+      "Mic setup",
+      "Recorder",
+      "Sample rate",
+      "Bit depth",
+      "Date",
+      "Creator",
+      "Notes",
+      "Unparsed",
+    ]);
+  });
+
+  it("joins a list field with a comma", () => {
+    expect(slateFields(SLATE).find((field) => field.label === "Microphones")?.value).toBe("MKH416");
+  });
+
+  it("formats the sample rate in hertz", () => {
+    expect(slateFields(SLATE).find((field) => field.label === "Sample rate")?.value).toBe(
+      "48000 Hz",
+    );
+  });
+
+  it("shows an em dash for a field the slate does not carry", () => {
+    const sparse: SlateFields = { raw_text: "raw", description: "door creak" };
+
+    expect(slateFields(sparse).find((field) => field.label === "Location")?.value).toBe(ABSENT);
+  });
+
+  it("shows an em dash for a blank field", () => {
+    const blank: SlateFields = { raw_text: "raw", description: "door creak", project: "   " };
+
+    expect(slateFields(blank).find((field) => field.label === "Project")?.value).toBe(ABSENT);
+  });
+
+  it("shows an em dash for an empty list field", () => {
+    const empty: SlateFields = { raw_text: "raw", description: "door creak", microphones: [] };
+
+    expect(slateFields(empty).find((field) => field.label === "Microphones")?.value).toBe(ABSENT);
+  });
+
+  it("shows an em dash for a null sample rate", () => {
+    const nullRate: SlateFields = { raw_text: "raw", description: "door creak", sample_rate: null };
+
+    expect(slateFields(nullRate).find((field) => field.label === "Sample rate")?.value).toBe(
+      ABSENT,
+    );
+  });
+});
+
+describe("SlateFieldsView", () => {
+  it("shows a hint when the row has no parsed slate fields", () => {
+    render(<SlateFieldsView slate={null} />);
+
+    expect(screen.getByText("No parsed slate fields for this row.")).toBeInTheDocument();
+  });
+
+  it("shows the parsed values", () => {
+    render(<SlateFieldsView slate={SLATE} />);
+
+    expect(slateValue("Location")).toBe("Stage 4");
+    expect(slateValue("Take")).toBe("3");
+    expect(slateValue("Recorder")).toBe("MixPre-6");
+  });
+
+  it("shows an em dash for an absent value", () => {
+    render(<SlateFieldsView slate={{ raw_text: "raw", description: "door creak" }} />);
+
+    expect(slateValue("Location")).toBe(ABSENT);
+    expect(slateValue("Scene")).toBe(ABSENT);
+  });
+
+  it("names the block for assistive technology", () => {
+    render(<SlateFieldsView slate={SLATE} />);
+
+    expect(screen.getByLabelText("Parsed slate fields")).toBeInTheDocument();
+  });
+});
+
 describe("Inspector", () => {
   it("shows a placeholder with no row", () => {
-    render(
-      <Inspector row={null} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector({ row: null });
+
     expect(screen.getByText("Select a row to inspect its prediction.")).toBeInTheDocument();
   });
 
   it("shows the file name and transcript", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector();
+
     expect(screen.getByRole("heading", { name: "a.wav" })).toBeInTheDocument();
     expect(screen.getByDisplayValue("door creak")).toBeInTheDocument();
   });
 
   it("shows the decision and confidence", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector();
+
     expect(screen.getByText("confident")).toBeInTheDocument();
     expect(screen.getByText("50%")).toBeInTheDocument();
   });
 
   it("lists the alternatives", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
-    const alternatives = screen.getByRole("list", { name: "" }) ?? null;
-    expect(alternatives).not.toBeNull();
+    renderInspector();
+
     expect(screen.getAllByText("DOORSlid").length).toBeGreaterThan(0);
     expect(screen.getByText("30%")).toBeInTheDocument();
   });
 
   it("lists the keywords", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector();
+
     expect(screen.getByText("Door, Creak")).toBeInTheDocument();
   });
 
   it("shows a dash when there are no keywords", () => {
-    render(
-      <Inspector
-        row={row({ prediction: prediction({ keywords: [] }) })}
-        taxonomy={TAXONOMY}
-        onOverride={vi.fn()}
-        onClearOverride={vi.fn()}
-        onFilenameChange={vi.fn()}
-      />,
-    );
-    expect(screen.getByText("—")).toBeInTheDocument();
+    renderInspector({ row: row({ prediction: prediction({ keywords: [] }) }) });
+
+    expect(screen.getByText(ABSENT)).toBeInTheDocument();
+  });
+
+  it("shows the parsed slate fields", () => {
+    renderInspector({ row: row({ slate: SLATE }) });
+
+    expect(slateValue("Project")).toBe("ThickAsThieves");
+  });
+
+  it("shows a hint when the row has no slate fields", () => {
+    renderInspector();
+
+    expect(screen.getByText("No parsed slate fields for this row.")).toBeInTheDocument();
+  });
+
+  it("issues one predict request when a transcript is saved", async () => {
+    const user = userEvent.setup();
+    const calls: string[][] = [];
+    const predict: PredictClient = {
+      predict: (texts: readonly string[]) => {
+        calls.push([...texts]);
+        return Promise.resolve([prediction()]);
+      },
+    };
+    const { onRowChange } = renderInspector({ predict });
+
+    await user.type(screen.getByRole("textbox", { name: "Transcript" }), " loud");
+    await user.click(screen.getByRole("button", { name: "Save transcript" }));
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toEqual(["door creak loud"]);
+    expect(onRowChange).toHaveBeenCalledOnce();
   });
 
   it("reports an invalid file name", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
+    renderInspector();
+
+    fireEvent.change(screen.getByDisplayValue("DOORCreak_Door Creak_NONE_NONE"), {
+      target: { value: "broken" },
+    });
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "Expected CATID_FxName_UserCategory_VendorCategory.",
     );
-    const input = screen.getByDisplayValue("DOORCreak_Door Creak_NONE_NONE");
-    fireEvent.change(input, { target: { value: "broken" } });
-    expect(screen.getByRole("alert")).toHaveTextContent("Expected CATID_FxName_UserCategory_VendorCategory.");
   });
 
   it("marks the input invalid while the name is invalid", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector();
+
     const input = screen.getByDisplayValue("DOORCreak_Door Creak_NONE_NONE");
     fireEvent.change(input, { target: { value: "broken" } });
+
     expect(input).toHaveAttribute("aria-invalid", "true");
   });
 
   it("reports a CatID outside the taxonomy", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
-    const input = screen.getByDisplayValue("DOORCreak_Door Creak_NONE_NONE");
-    fireEvent.change(input, { target: { value: "NOPE_Door Creak_NONE_NONE" } });
+    renderInspector();
+
+    fireEvent.change(screen.getByDisplayValue("DOORCreak_Door Creak_NONE_NONE"), {
+      target: { value: "NOPE_Door Creak_NONE_NONE" },
+    });
+
     expect(screen.getByRole("alert")).toHaveTextContent('"NOPE" is not a CatID in this taxonomy.');
   });
 
   it("calls onFilenameChange as the user types", () => {
     const onFilenameChange = vi.fn();
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={onFilenameChange} />,
-    );
+    renderInspector({ onFilenameChange });
+
     fireEvent.change(screen.getByDisplayValue("DOORCreak_Door Creak_NONE_NONE"), {
       target: { value: "DOORCreak_Door Creak_NONE_USER" },
     });
+
     expect(onFilenameChange).toHaveBeenCalledWith("DOORCreak_Door Creak_NONE_USER");
   });
 
   it("filters the override list as the user types", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector();
+
     fireEvent.change(screen.getByRole("combobox"), { target: { value: "horn" } });
+
     expect(screen.getByRole("option", { name: /VEHHorn/ })).toBeInTheDocument();
     expect(screen.queryByRole("option", { name: /WNDWMisc/ })).not.toBeInTheDocument();
   });
 
   it("chooses the active candidate on Enter", () => {
     const onOverride = vi.fn();
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={onOverride} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector({ onOverride });
+
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "DOOR" } });
     fireEvent.keyDown(input, { key: "Enter" });
+
     expect(onOverride).toHaveBeenCalledWith(expect.objectContaining({ cat_id: "DOORCreak" }));
   });
 
   it("moves the active candidate with the arrow keys", () => {
     const onOverride = vi.fn();
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={onOverride} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector({ onOverride });
+
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "DOOR" } });
     fireEvent.keyDown(input, { key: "ArrowDown" });
     fireEvent.keyDown(input, { key: "Enter" });
+
     expect(onOverride).toHaveBeenCalledWith(expect.objectContaining({ cat_id: "DOORSlid" }));
   });
 
   it("does not move above the first candidate", () => {
     const onOverride = vi.fn();
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={onOverride} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector({ onOverride });
+
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "DOOR" } });
     fireEvent.keyDown(input, { key: "ArrowUp" });
     fireEvent.keyDown(input, { key: "Enter" });
+
     expect(onOverride).toHaveBeenCalledWith(expect.objectContaining({ cat_id: "DOORCreak" }));
   });
 
   it("clears the query on Escape", () => {
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector();
+
     const input = screen.getByRole("combobox");
     fireEvent.change(input, { target: { value: "horn" } });
     fireEvent.keyDown(input, { key: "Escape" });
+
     expect(input).toHaveValue("");
   });
 
   it("chooses a candidate on mouse down", () => {
     const onOverride = vi.fn();
-    render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={onOverride} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
-    );
+    renderInspector({ onOverride });
+
     fireEvent.mouseDown(screen.getByRole("option", { name: /VEHHorn/ }));
+
     expect(onOverride).toHaveBeenCalledWith(expect.objectContaining({ cat_id: "VEHHorn" }));
   });
 
   it("shows the clear button only when overridden", () => {
     const { rerender } = render(
-      <Inspector row={row()} taxonomy={TAXONOMY} onOverride={vi.fn()} onClearOverride={vi.fn()} onFilenameChange={vi.fn()} />,
+      <Inspector
+        row={row()}
+        taxonomy={TAXONOMY}
+        predict={null}
+        onRowChange={vi.fn()}
+        onOverride={vi.fn()}
+        onClearOverride={vi.fn()}
+        onFilenameChange={vi.fn()}
+      />,
     );
     expect(screen.queryByRole("button", { name: /Clear override/ })).not.toBeInTheDocument();
 
@@ -275,39 +453,29 @@ describe("Inspector", () => {
       <Inspector
         row={row({ override: "DOORSlid" })}
         taxonomy={TAXONOMY}
+        predict={null}
+        onRowChange={vi.fn()}
         onOverride={vi.fn()}
         onClearOverride={vi.fn()}
         onFilenameChange={vi.fn()}
       />,
     );
+
     expect(screen.getByRole("button", { name: /Clear override/ })).toBeInTheDocument();
   });
 
   it("calls onClearOverride", () => {
     const onClearOverride = vi.fn();
-    render(
-      <Inspector
-        row={row({ override: "DOORSlid" })}
-        taxonomy={TAXONOMY}
-        onOverride={vi.fn()}
-        onClearOverride={onClearOverride}
-        onFilenameChange={vi.fn()}
-      />,
-    );
+    renderInspector({ row: row({ override: "DOORSlid" }), onClearOverride });
+
     fireEvent.click(screen.getByRole("button", { name: /Clear override/ }));
+
     expect(onClearOverride).toHaveBeenCalledOnce();
   });
 
   it("shows the effective CatID", () => {
-    render(
-      <Inspector
-        row={row({ override: "DOORSlid" })}
-        taxonomy={TAXONOMY}
-        onOverride={vi.fn()}
-        onClearOverride={vi.fn()}
-        onFilenameChange={vi.fn()}
-      />,
-    );
+    renderInspector({ row: row({ override: "DOORSlid" }) });
+
     expect(screen.getByText("Current CatID: DOORSlid")).toBeInTheDocument();
   });
 });

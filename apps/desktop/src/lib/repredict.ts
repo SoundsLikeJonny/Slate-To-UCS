@@ -24,7 +24,7 @@ export interface EditableRow {
 /** The part of the engine client this module needs. */
 export interface PredictClient {
   /** `POST /predict`. */
-  predict(texts: readonly string[], topK?: number): Promise<Prediction[]>;
+  predict(texts: readonly string[]): Promise<Prediction[]>;
 }
 
 /** What a re-predict produced. */
@@ -91,6 +91,20 @@ export async function rePredictChanged(
 }
 
 /**
+ * Apply a re-predict result to one row.
+ *
+ * A row the map does not name keeps its existing prediction, so a caller can pass the
+ * whole result without checking membership first.
+ */
+export function applyPrediction<T extends EditableRow>(
+  row: T,
+  predictions: ReadonlyMap<string, Prediction>,
+): T {
+  const prediction = predictions.get(row.id);
+  return prediction === undefined ? row : { ...row, prediction };
+}
+
+/**
  * Apply a re-predict result to the queue, leaving untouched rows alone.
  *
  * Returns a new array; the input is not mutated, so a caller can keep the previous
@@ -100,8 +114,5 @@ export function applyPredictions(
   rows: readonly EditableRow[],
   predictions: ReadonlyMap<string, Prediction>,
 ): EditableRow[] {
-  return rows.map((row) => {
-    const prediction = predictions.get(row.id);
-    return prediction === undefined ? row : { ...row, prediction };
-  });
+  return rows.map((row) => applyPrediction(row, predictions));
 }
