@@ -109,11 +109,16 @@ function recording(plan: RenamePlanReply) {
  * A planner that answers one actionable entry per request.
  *
  * The counts then follow the preview, so a test that excludes a row sees the apply label
- * change with it.
+ * change with it. The reply's `to` is the joined path, which differs from the bare name the
+ * preview holds, so a body built from the reply cannot pass as one built from the preview.
  */
 function echoing() {
   return vi.fn(async (request: RenamePlanRequest) =>
-    reply(request.requests.map((candidate) => entry({ from: candidate.from, to: candidate.to }))),
+    reply(
+      request.requests.map((candidate) =>
+        entry({ from: candidate.from, to: `/slates/${candidate.to}` }),
+      ),
+    ),
   );
 }
 
@@ -152,11 +157,16 @@ async function settled(): Promise<void> {
  *
  * It carries `aria-live` and `aria-atomic` rather than `role="status"`, because the app
  * status bar owns that role and a second match would make `getByRole("status")` ambiguous.
+ * Every match is counted, so a second region in the panel fails here rather than passing on
+ * whichever one the document lists first.
  */
 function liveRegion(): HTMLElement {
-  const region = document.querySelector<HTMLElement>('[aria-live="polite"][aria-atomic="true"]');
+  const regions = document.querySelectorAll<HTMLElement>(
+    '[aria-live="polite"][aria-atomic="true"]',
+  );
+  const region = regions.length === 1 ? regions.item(0) : null;
   if (region === null) {
-    throw new Error("the rename panel has no live region");
+    throw new Error(`the rename panel has ${regions.length} live regions, not 1`);
   }
   return region;
 }
@@ -457,6 +467,9 @@ describe("RenamePanel", () => {
 
     await waitFor(() => expect(liveRegion()).toHaveTextContent("Planning"));
     expect(screen.queryByRole("status")).toBeNull();
+    // ARIA 1.2 defers a live-region announcement while an ancestor is busy, so the region
+    // must sit outside the busy subtree or the announcement window is suppressed.
+    expect(liveRegion().closest("[aria-busy]")).toBeNull();
 
     await act(async () => {
       pending.resolve(reply([entry()]));
@@ -651,10 +664,7 @@ describe("RenamePanel", () => {
     const input = screen.getByRole("textbox", { name: "New name for take-01.wav" });
     await user.clear(input);
     await waitFor(() => expect(plan).toHaveBeenCalledTimes(2));
-    expect(screen.getByRole("region", { name: "Rename preview" })).toHaveAttribute(
-      "aria-busy",
-      "true",
-    );
+    expect(document.querySelector("ul.rename__rows")).toHaveAttribute("aria-busy", "true");
 
     await act(async () => {
       second.resolve(reply([entry()]));
@@ -989,10 +999,11 @@ describe("RenamePanel apply", () => {
 
   it("plans again when try again is pressed after a failed apply", async () => {
     const user = userEvent.setup();
+    const plan = recording(reply([entry()]));
     const apply = vi.fn(async (_request: RenameApplyRequest): Promise<RenameApplyReply> => {
       throw new Error("the disk is full");
     });
-    renderPanel({ apply });
+    renderPanel({ apply, planCall: plan });
     await settled();
     await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
@@ -1003,11 +1014,13 @@ describe("RenamePanel apply", () => {
 
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
     expect(await screen.findByRole("button", { name: "Apply 1 rename" })).toBeEnabled();
+    expect(plan).toHaveBeenCalledTimes(2);
   });
 
   it("plans again when plan again is pressed after an apply", async () => {
     const user = userEvent.setup();
-    renderPanel({});
+    const plan = recording(reply([entry()]));
+    renderPanel({ planCall: plan });
     await settled();
     await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
     await screen.findByText("Renamed 1 file.");
@@ -1016,6 +1029,7 @@ describe("RenamePanel apply", () => {
 
     await waitFor(() => expect(screen.queryByText("Renamed 1 file.")).not.toBeInTheDocument());
     expect(await screen.findByRole("button", { name: "Apply 1 rename" })).toBeEnabled();
+    expect(plan).toHaveBeenCalledTimes(2);
   });
 
   it("keeps the blocked list the apply was planned with", async () => {
@@ -1088,7 +1102,7 @@ describe("RenamePanel apply", () => {
     await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
 
     expect(
-      await screen.findByText("1 more rows were blocked at apply time."),
+      await screen.findByText("1 more row was blocked at apply time."),
     ).toBeInTheDocument();
   });
 
@@ -1109,6 +1123,27 @@ describe("RenamePanel apply", () => {
       await Promise.resolve();
     });
     expect(await screen.findByText("Restored 1 name.")).toBeInTheDocument();
+  });
+
+  it("drops a stale undo reply when a new plan is made", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<RenameUndoReply>();
+    const plan = recording(reply([entry()]));
+    renderPanel({ planCall: plan, undo: vi.fn(() => pending.promise) });
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+    expect(liveRegion()).toHaveTextContent("Undoing");
+
+    await user.click(screen.getByRole("button", { name: "Plan again" }));
+    await waitFor(() => expect(plan).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      pending.resolve(undone());
+      await Promise.resolve();
+    });
+
+    expect(screen.queryByText("Restored 1 name.")).not.toBeInTheDocument();
   });
 });
 

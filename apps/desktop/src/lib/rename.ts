@@ -138,6 +138,7 @@ const SKIP_LABELS: Readonly<Record<string, string>> = {
   collision_with_existing: "Name already exists",
   collision_within_plan: "Two rows want the same name",
   duplicate_source: "Same file twice",
+  no_file_name: "Path has no file name",
   non_utf8_name: "File name is not valid UTF-8",
 };
 
@@ -375,6 +376,19 @@ export function appliedSentence(reply: RenameApplyReply): string {
 }
 
 /**
+ * How many rows the apply blocked that the preview did not, as one sentence.
+ *
+ * The apply re-plans against the folder as it is now, so it can block a row the preview
+ * listed as ready. The count is the reply's total minus the rows the preview already
+ * blocked, so the sentence names only the rows the recordist has not seen.
+ */
+export function moreBlockedSentence(count: number): string {
+  return count === 1
+    ? "1 more row was blocked at apply time."
+    : `${count} more rows were blocked at apply time.`;
+}
+
+/**
  * What an undo did, as one sentence.
  *
  * A second undo restores nothing and counts every entry as already back, which is a safe
@@ -424,9 +438,11 @@ export interface RenameFailure {
  * The shell reports every tagger error with the kind `rename`, which reaches the UI
  * unchanged, so the kind names the layer but cannot tell a refused overwrite from a full
  * disk. The tagger's own message is the only discriminator, and
- * `crates/slate-tagger/src/error.rs` pins both spellings in its tests. A failure that
- * matches neither is reported as a stop partway, because `rename_apply` returns no count
- * when it fails and the renames before the failure did happen.
+ * `crates/slate-tagger/src/error.rs` pins both spellings in its tests. The undo wording is
+ * matched on both halves, because an apply failure carries a path and a path can hold any
+ * text. A failure that matches neither is reported as a stop partway, because
+ * `rename_apply` returns no count when it fails and the renames before the failure did
+ * happen.
  */
 export function renameFailure(error: unknown, operation: "apply" | "undo"): RenameFailure {
   const message = error instanceof Error ? error.message : String(error);
@@ -436,7 +452,7 @@ export function renameFailure(error: unknown, operation: "apply" | "undo"): Rena
       sentence: `${WOULD_OVERWRITE} The rename stopped partway: ${message}`,
     };
   }
-  if (message.includes("cannot restore ")) {
+  if (message.includes("cannot restore ") && message.includes(": it already exists")) {
     return {
       kind: "undo_blocked",
       sentence: `${UNDO_BLOCKED} ${message}`,
@@ -486,10 +502,17 @@ export function nameDiff(from: string, to: string): NameDiff {
  * The entries the plan blocked, in the order it reported them.
  *
  * An entry carries a skip only when it will not be applied, so this is the one predicate
- * that decides what "blocked" means for the summary, the groups and the applied result.
+ * that decides what "blocked" means for the summary, the groups and the applied result. The
+ * predicate narrows the skip to a string, so a caller reads the identifier without a second
+ * check.
  */
-export function blockedEntries(entries: readonly RenamePlanEntry[]): RenamePlanEntry[] {
-  return entries.filter((entry) => entry.skip !== null && entry.skip !== undefined);
+export function blockedEntries(
+  entries: readonly RenamePlanEntry[],
+): (RenamePlanEntry & { skip: string })[] {
+  return entries.filter(
+    (entry): entry is RenamePlanEntry & { skip: string } =>
+      entry.skip !== null && entry.skip !== undefined,
+  );
 }
 
 /**
@@ -503,9 +526,6 @@ export function blockedGroups(entries: readonly RenamePlanEntry[]): BlockedGroup
   const groups = new Map<string, { count: number; reasons: string[] }>();
   for (const entry of blockedEntries(entries)) {
     const skip = entry.skip;
-    if (skip === null || skip === undefined) {
-      continue;
-    }
     const reason = entry.reason ?? skip;
     const group = groups.get(skip);
     if (group === undefined) {

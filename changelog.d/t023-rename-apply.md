@@ -21,7 +21,9 @@ generic failure. A blocked undo says the undo stopped partway, because the journ
 reverse and every entry before the blocked one was already renamed back.
 
 A source name that is not valid UTF-8 is blocked at plan time with the skip `non_utf8_name`, so
-the file is never renamed and a later undo cannot report a restore that did not happen.
+the file is never renamed and a later undo cannot report a restore that did not happen. A source
+path with no final component is blocked with the skip `no_file_name`, which names its own problem
+instead of reporting a UTF-8 failure.
 
 A name that contains a folder is refused unless the recordist ticks the subfolder opt-in, which
 is off by default and visible beside the apply control.

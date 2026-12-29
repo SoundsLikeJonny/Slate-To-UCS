@@ -26,25 +26,28 @@ pub struct UndoOutcome {
     pub already_restored: usize,
 }
 
-/// Apply a plan, writing the journal before each rename so a crash is recoverable.
+/// Apply a plan, writing the journal with the first rename so a crash is recoverable.
 ///
 /// Each rename is a single `rename` call inside one directory, which is atomic on every
 /// supported platform; there is no window where a file has neither name. The journal is
-/// rewritten after every completed rename, so a crash leaves a journal that lists exactly
-/// the renames that happened.
+/// written with the first completed rename and rewritten after every later one, so a crash
+/// leaves a journal that lists exactly the renames that happened. A refused apply and an
+/// empty plan write no journal at all, so a folder that was not changed holds no file that
+/// claims otherwise.
 ///
 /// # Errors
 ///
 /// Returns [`TaggerError::NotActionable`] when the plan has blocked entries,
 /// [`TaggerError::WouldOverwrite`] when a destination appeared after planning, and
-/// [`TaggerError::Io`] when a rename or a journal write fails.
+/// [`TaggerError::Io`] when a rename or a journal write fails, or when a path has no file
+/// name or a name that is not valid UTF-8.
 pub fn apply(plan: &Plan, created: &str) -> Result<ApplyOutcome, TaggerError> {
     if !plan.is_actionable() {
         return Err(TaggerError::NotActionable(plan.blocked_count()));
     }
 
     let mut journal = Journal::new(absolute(&plan.directory), created);
-    let journal_path = journal.write_to(&plan.directory)?;
+    let journal_path = plan.directory.join(Journal::file_name(created));
     let mut renamed = 0;
 
     for entry in plan.actionable() {
@@ -244,7 +247,7 @@ mod tests {
     }
 
     #[test]
-    fn an_empty_plan_applies_and_writes_an_empty_journal() {
+    fn an_empty_plan_applies_and_writes_no_journal() {
         let dir = dir_with(&[]);
         let plan = plan_for(dir.path(), &[]);
 
@@ -252,6 +255,41 @@ mod tests {
 
         assert_eq!(outcome.renamed, 0);
         assert!(outcome.journal.entries.is_empty());
+        assert!(!outcome.journal_path.exists());
+    }
+
+    #[test]
+    fn a_refused_apply_leaves_no_journal() {
+        let dir = dir_with(&["a.wav"]);
+        let plan = plan_for(dir.path(), &[("a.wav", "x.wav")]);
+        std::fs::write(dir.path().join("x.wav"), b"late").expect("write");
+
+        apply(&plan, "2026-11-14T09:00:00Z").expect_err("race");
+
+        let journals: Vec<String> = std::fs::read_dir(dir.path())
+            .expect("read dir")
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with(crate::JOURNAL_PREFIX))
+            .collect();
+        assert!(journals.is_empty(), "journals: {journals:?}");
+    }
+
+    #[test]
+    fn a_refusal_after_a_rename_leaves_a_journal_of_what_happened() {
+        let dir = dir_with(&["a.wav", "b.wav"]);
+        let plan = plan_for(dir.path(), &[("a.wav", "x.wav"), ("b.wav", "y.wav")]);
+        std::fs::write(dir.path().join("y.wav"), b"late").expect("write");
+
+        let err = apply(&plan, "2026-11-14T09:00:00Z").expect_err("race");
+
+        assert_eq!(err.kind(), "would_overwrite");
+        assert_eq!(names(dir.path()), vec!["b.wav", "x.wav", "y.wav"]);
+        let path = dir.path().join(Journal::file_name("2026-11-14T09:00:00Z"));
+        let journal = Journal::read_from(&path).expect("journal");
+        assert_eq!(journal.entries.len(), 1);
+        assert_eq!(journal.entries[0].from, "a.wav");
+        assert_eq!(journal.entries[0].to, "x.wav");
     }
 
     #[test]
@@ -400,6 +438,31 @@ mod tests {
         assert_eq!(err.kind(), "io");
         assert!(
             err.to_string().contains("the path has no file name"),
+            "got {err}"
+        );
+        assert_eq!(names(dir.path()), vec!["a.wav"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_refuses_a_destination_with_a_non_utf8_name() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = dir_with(&["a.wav"]);
+        let plan = Plan {
+            directory: dir.path().to_path_buf(),
+            entries: vec![PlanEntry {
+                from: dir.path().join("a.wav"),
+                to: dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9.wav")),
+                skip: None,
+            }],
+        };
+
+        let err = apply(&plan, "t").expect_err("non utf-8");
+
+        assert_eq!(err.kind(), "io");
+        assert!(
+            err.to_string().contains("the file name is not valid UTF-8"),
             "got {err}"
         );
         assert_eq!(names(dir.path()), vec!["a.wav"]);

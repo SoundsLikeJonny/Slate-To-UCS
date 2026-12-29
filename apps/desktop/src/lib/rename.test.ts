@@ -11,6 +11,7 @@ import {
   blockedGroups,
   commonDirectory,
   createdStamp,
+  moreBlockedSentence,
   nameDiff,
   parentDirectory,
   planRequest,
@@ -491,6 +492,7 @@ describe("skipLabel", () => {
     expect(skipLabel("collision_with_existing")).toBe("Name already exists");
     expect(skipLabel("collision_within_plan")).toBe("Two rows want the same name");
     expect(skipLabel("duplicate_source")).toBe("Same file twice");
+    expect(skipLabel("no_file_name")).toBe("Path has no file name");
     expect(skipLabel("non_utf8_name")).toBe("File name is not valid UTF-8");
   });
 
@@ -510,8 +512,15 @@ describe("blockedEntries", () => {
     expect(blockedEntries([entry({ skip: undefined })])).toEqual([]);
   });
 
-  it("returns nothing for an empty plan", () => {
-    expect(blockedEntries([])).toEqual([]);
+  it("returns only the blocked entries of a mixed plan", () => {
+    const blocked = entry({ skip: "too_long", reason: "name is 300 bytes" });
+    const other = entry({
+      from: "/slates/take-02.wav",
+      skip: "subfolder",
+      reason: "name contains a directory",
+    });
+
+    expect(blockedEntries([entry(), blocked, other])).toHaveLength(2);
   });
 });
 
@@ -770,6 +779,16 @@ describe("undoneSentence", () => {
   });
 });
 
+describe("moreBlockedSentence", () => {
+  it("uses the singular for one row", () => {
+    expect(moreBlockedSentence(1)).toBe("1 more row was blocked at apply time.");
+  });
+
+  it("uses the plural for more than one row", () => {
+    expect(moreBlockedSentence(2)).toBe("2 more rows were blocked at apply time.");
+  });
+});
+
 describe("renameFailure", () => {
   it("names a refused overwrite", () => {
     const failure = renameFailure(
@@ -810,6 +829,18 @@ describe("renameFailure", () => {
 
     expect(failure.kind).toBe("other");
     expect(failure.sentence).toBe("The rename stopped partway: the disk is full");
+  });
+
+  it("does not read a path that carries the undo wording as a blocked undo", () => {
+    const failure = renameFailure(
+      new Error("/slates/cannot restore me.wav: no space left on device"),
+      "apply",
+    );
+
+    expect(failure.kind).toBe("other");
+    expect(failure.sentence).toBe(
+      "The rename stopped partway: /slates/cannot restore me.wav: no space left on device",
+    );
   });
 
   it("reports an undo failure as a failed undo", () => {

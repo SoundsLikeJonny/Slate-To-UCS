@@ -207,7 +207,7 @@ describe("ipcFetch", () => {
     expect((error as EngineError).message).toBe("the engine is still starting");
   });
 
-  it("keeps the rename kind when a rename fails on a full disk", async () => {
+  it("keeps the rename kind when the /rename/apply route fails on a full disk", async () => {
     bridge(async () => {
       throw { kind: "rename", message: "/slates: no space left on device" };
     });

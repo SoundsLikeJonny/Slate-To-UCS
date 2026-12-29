@@ -21,6 +21,7 @@ import {
   blockedEntries,
   commonDirectory,
   createdStamp,
+  moreBlockedSentence,
   nameDiff,
   parentDirectory,
   planRequest,
@@ -387,11 +388,13 @@ export function RenamePanel({
    * Drop the applied or failed result and plan the same rows again.
    *
    * `lastRequest` is cleared as well as `attempt` bumped, because the plan effect returns
-   * early while the same body is already recorded. Without the clear the retry would change
-   * no state and the panel would stay on the failure with Apply disabled.
+   * early while the same body is already recorded. Without the clear the effect returns
+   * early, so no fresh plan is issued and Apply acts on the pre-apply plan. The undo token
+   * moves on so a reply still in flight cannot report a restore under the new plan.
    */
   function handleReplan(): void {
     lastRequest.current = null;
+    undoToken.current += 1;
     setApplyState({ state: "idle" });
     setUndoState({ state: "idle" });
     setAttempt((current) => current + 1);
@@ -457,11 +460,13 @@ export function RenamePanel({
   const journal = applyState.state === "applied" ? applyState.reply.journal : "";
 
   return (
-    <section className="rename" aria-label="Rename preview" aria-busy={busy}>
+    <section className="rename" aria-label="Rename preview">
       <h2 className="rename__title">Rename {preview.length} rows</h2>
       {/* `aria-live` rather than `role="status"`: the app status bar owns that role, and a
           second match would make `getByRole("status")` ambiguous. `aria-atomic` reads the
-          whole sentence rather than the changed word. */}
+          whole sentence rather than the changed word. `aria-busy` sits on the row list and
+          not on this section, because ARIA 1.2 defers an announcement while an ancestor is
+          busy and this region speaks exactly when the panel is busy. */}
       <p className="rename__status" aria-live="polite" aria-atomic="true">
         {busyText ?? ""}
       </p>
@@ -570,8 +575,7 @@ export function RenamePanel({
                   )}
                   {applyState.reply.blocked > applyState.blocked.length ? (
                     <p className="field__hint">
-                      {`${applyState.reply.blocked - applyState.blocked.length} more rows were`}
-                      {" blocked at apply time."}
+                      {moreBlockedSentence(applyState.reply.blocked - applyState.blocked.length)}
                     </p>
                   ) : null}
                   {journal === "" ? null : (
@@ -601,7 +605,7 @@ export function RenamePanel({
               ) : null}
             </>
           )}
-          <ul className="rename__rows">
+          <ul className="rename__rows" aria-busy={busy}>
             {preview.map((row) => (
               <PreviewRow
                 key={row.id}

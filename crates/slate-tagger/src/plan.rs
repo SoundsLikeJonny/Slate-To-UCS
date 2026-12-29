@@ -60,6 +60,8 @@ pub enum SkipReason {
     CollisionWithinPlan(String),
     /// The same source file appears twice in the plan.
     DuplicateSource,
+    /// The source path has no final component, so the journal could not record a name.
+    NoFileName,
     /// The source file name is not valid UTF-8, so the journal could not restore it.
     NonUtf8Name,
 }
@@ -76,6 +78,7 @@ impl SkipReason {
             Self::CollisionWithExisting(_) => "collision_with_existing",
             Self::CollisionWithinPlan(_) => "collision_within_plan",
             Self::DuplicateSource => "duplicate_source",
+            Self::NoFileName => "no_file_name",
             Self::NonUtf8Name => "non_utf8_name",
         }
     }
@@ -95,6 +98,9 @@ impl SkipReason {
                 format!("another file in this plan also becomes {name}")
             }
             Self::DuplicateSource => "the same file appears twice".to_string(),
+            Self::NoFileName => {
+                "the path has no file name, so an undo could not restore it".to_string()
+            }
             Self::NonUtf8Name => {
                 "the file name is not valid UTF-8, so an undo could not restore it".to_string()
             }
@@ -170,8 +176,8 @@ pub fn plan_renames(directory: &Path, requests: &[RenameRequest], options: &Plan
         let target = directory.join(&request.to);
         let skip = if !seen_sources.insert(from.clone()) {
             Some(SkipReason::DuplicateSource)
-        } else if from.file_name().and_then(|name| name.to_str()).is_none() {
-            Some(SkipReason::NonUtf8Name)
+        } else if let Some(reason) = source_name_skip(&from) {
+            Some(reason)
         } else if let Some(reason) = validate_name(&request.to, options) {
             Some(reason)
         } else if target == from {
@@ -193,6 +199,19 @@ pub fn plan_renames(directory: &Path, requests: &[RenameRequest], options: &Plan
     Plan {
         directory: directory.to_path_buf(),
         entries,
+    }
+}
+
+/// Why a source path cannot be journalled, if it cannot be.
+///
+/// A path with no final component and a name that is not valid UTF-8 are separate reasons,
+/// because each names a different problem for the recordist. The journal stores the name as
+/// text, so either one would make an undo join a path that does not exist.
+fn source_name_skip(from: &Path) -> Option<SkipReason> {
+    match from.file_name() {
+        None => Some(SkipReason::NoFileName),
+        Some(name) if name.to_str().is_none() => Some(SkipReason::NonUtf8Name),
+        Some(_) => None,
     }
 }
 
@@ -547,6 +566,26 @@ mod tests {
     }
 
     #[test]
+    fn a_source_path_with_no_file_name_is_refused_as_its_own_reason() {
+        let dir = dir_with(&["a.wav"]);
+
+        let plan = plan_renames(
+            dir.path(),
+            &[RenameRequest::new("/", "b.wav")],
+            &PlanOptions::default(),
+        );
+
+        let skip = plan.entries[0].skip.clone().expect("a skip");
+
+        assert_eq!(skip, SkipReason::NoFileName);
+        assert_eq!(skip.kind(), "no_file_name");
+        assert_eq!(
+            skip.describe(),
+            "the path has no file name, so an undo could not restore it"
+        );
+    }
+
+    #[test]
     fn every_skip_reason_has_a_distinct_kind_and_a_sentence() {
         let reasons = vec![
             SkipReason::Unchanged,
@@ -556,6 +595,7 @@ mod tests {
             SkipReason::CollisionWithExisting(PathBuf::from("/a")),
             SkipReason::CollisionWithinPlan("a".to_string()),
             SkipReason::DuplicateSource,
+            SkipReason::NoFileName,
             SkipReason::NonUtf8Name,
         ];
         let kinds: Vec<&str> = reasons.iter().map(SkipReason::kind).collect();
