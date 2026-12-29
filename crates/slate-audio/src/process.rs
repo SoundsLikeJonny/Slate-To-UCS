@@ -145,11 +145,27 @@ mod tests {
         )
         .expect("write script");
         #[cfg(not(windows))]
-        std::fs::write(
-            &script,
-            format!("#!/bin/sh\nsleep 2\nprintf done > '{}'\n", marker.display()),
-        )
-        .expect("write script");
+        {
+            use std::io::Write;
+            use std::process::{Command, Stdio};
+
+            let mut child = Command::new("sh")
+                .args(["-c", "cat > \"$1\"", "sh"])
+                .arg(&script)
+                .stdin(Stdio::piped())
+                .spawn()
+                .expect("spawn sh");
+            child
+                .stdin
+                .as_mut()
+                .expect("stdin")
+                .write_all(
+                    format!("#!/bin/sh\nsleep 2\nprintf done > '{}'\n", marker.display())
+                        .as_bytes(),
+                )
+                .expect("write script");
+            assert!(child.wait().expect("wait").success(), "sh could not write");
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -158,17 +174,44 @@ mod tests {
             std::fs::set_permissions(&script, perms).expect("chmod");
         }
 
-        {
+        let pid = {
             let child = Cancellable::spawn(&script, &[]).expect("spawned");
             assert!(child.id() > 0);
+            child.id()
+        };
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while std::time::Instant::now() < deadline && process_is_alive(pid) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
         }
 
-        std::thread::sleep(std::time::Duration::from_millis(3000));
-
+        assert!(
+            !process_is_alive(pid),
+            "a dropped handle must reap the child, pid {pid} is still alive"
+        );
         assert!(
             !marker.exists(),
             "a dropped handle must kill the child before it can finish"
         );
+    }
+
+    #[cfg(unix)]
+    fn process_is_alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    }
+
+    #[cfg(windows)]
+    fn process_is_alive(pid: u32) -> bool {
+        let filter = format!("PID eq {pid}");
+        std::process::Command::new("tasklist")
+            .args(["/FI", &filter, "/NH"])
+            .output()
+            .is_ok_and(|output| String::from_utf8_lossy(&output.stdout).contains(&pid.to_string()))
     }
 
     #[test]

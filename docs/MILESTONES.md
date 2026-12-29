@@ -313,7 +313,8 @@ folder renamed two files, journalled both, then restored them with `sha256sum -c
 
 The desired names come from a plan file, not from the engine: `slate tag` does not yet predict a
 name from a transcript, so the CLI is proven but the end-to-end path from audio to renamed file is
-not. Week 5 (transcript editor, cancellation, keyboard, settings, telemetry) is not started.
+not. Week 5's transcript editor panel is not started; cancellation, keyboard, settings and telemetry
+landed.
 
 ### Risks
 
@@ -499,12 +500,14 @@ Re-plan when any of these is true, rather than pushing dates silently.
 ## 13. Tracking
 
 Update the status column at each Sunday check. `not started` / `in progress` / `done` / `cut`.
+Checked 2026-12-25 against the repository; `AGENTS.md` §11 is the running record and this table is
+the summary.
 
 | # | milestone | status | exit criterion met | notes |
 |---|---|---|---|---|
 | M0 | Groundwork | done | yes | docs, `SECURITY.md`, `CODE_STYLE.md` and `.gitignore` merged in #1, #2 and #3; phase 0 verified 2026-11-14 (28 serve tests pass, live round-trip clean) |
-| M1 | Contract | in progress | no | phase 0 landed in `ttucs` PR #14; scaffold is the remaining work |
-| M2 | First light | not started | no | blocked on M1 |
-| M3 | Trustworthy | not started | no | blocked on M2 |
-| M4 | In the DAW | not started | no | blocked on M3 and the SDK licence review |
-| M5 | Shippable | not started | no | blocked on M4 and Azure eligibility |
+| M1 | Contract | done | yes | phase 0 landed in `ttucs` PR #14; the scaffold landed ahead of the window and CI `43563767951` on `2f9c6ab` passed all eight jobs; `cargo xtask gen-golden --check` is the contract drift gate and was observed failing on a deliberate edit |
+| M2 | First light | in progress | no | shell, audio decode, UI, review and export landed; VAD, the whisper fetch scripts and the 200-file offline run are missing |
+| M3 | Trustworthy | in progress | no | re-predict, cancellation, keyboard, settings, telemetry, rename dry-run, journal and undo landed; the transcript editor panel is missing and the 200 ms figure is measured against a stub client |
+| M4 | In the DAW | in progress | no | extension, scripts, ReaPack template and `reaper-install` landed; tag selected, tag project and render pattern are not wired in the extension and no real REAPER session has run |
+| M5 | Shippable | in progress | no | MSI, NSIS, DMG, deb, rpm and AppImage build; every artefact is unsigned and no installer has been installed on a clean machine |

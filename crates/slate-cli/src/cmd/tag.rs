@@ -208,7 +208,7 @@ fn print_plan(plan: &Plan, json: bool) {
 ///
 /// The journal takes the timestamp as a parameter so tests never read the clock; this is
 /// the one place the CLI supplies it.
-fn timestamp() -> String {
+pub(crate) fn timestamp() -> String {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()

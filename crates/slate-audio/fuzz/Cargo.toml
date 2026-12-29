@@ -1,0 +1,27 @@
+[package]
+name = "slate-audio-fuzz"
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.89"
+license = "MIT"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+# Cargo does not honour `workspace.exclude` for a package nested inside a member's
+# directory, so the fuzz crate declares itself a workspace root instead.
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+
+[dependencies.slate-audio]
+path = ".."
+
+[[bin]]
+name = "parse_wav"
+path = "fuzz_targets/parse_wav.rs"
+test = false
+doc = false
+bench = false

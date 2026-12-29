@@ -7,6 +7,7 @@
 - [PLAN.md](PLAN.md)
 - [LAYOUT.md](LAYOUT.md)
 - [MILESTONES.md](MILESTONES.md)
+- [TASKS.md](TASKS.md)
 
 # Contributing
 

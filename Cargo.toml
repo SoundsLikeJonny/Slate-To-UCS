@@ -12,7 +12,9 @@ members = [
 # The Tauri binary is built by `cargo tauri build`, not by the workspace: compiling a
 # WebView on three CI runners would slow every Rust job and needs GTK headers on Linux.
 # Its testable logic lives in `crates/slate-shell`.
-exclude = ["apps/desktop/src-tauri"]
+# The fuzz crate is a libFuzzer binary that needs a nightly toolchain and a sanitizer, so
+# `cargo test --workspace` must not try to build it.
+exclude = ["apps/desktop/src-tauri", "crates/slate-audio/fuzz"]
 
 [workspace.package]
 version = "0.1.0"

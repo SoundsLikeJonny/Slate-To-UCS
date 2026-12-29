@@ -1,6 +1,7 @@
 //! The in-memory sample buffer every decoder produces and every consumer reads.
 
 use crate::error::AudioError;
+use crate::layout::DownmixPolicy;
 use crate::resample;
 
 /// Interleaved audio at a known rate.
@@ -164,11 +165,16 @@ impl AudioBuffer {
 
     /// Downmix to mono and resample to 16 kHz in one step, the transcriber's input shape.
     ///
+    /// The fold uses [`DownmixPolicy::for_channels`], so a four-channel take goes through the
+    /// quad weights and an eight-channel one through the 7.1 weights instead of a flat average.
+    ///
     /// # Errors
     ///
     /// As [`AudioBuffer::resample`].
     pub fn to_transcription_input(&self) -> Result<Self, AudioError> {
-        self.downmix().resample(crate::TRANSCRIPTION_RATE)
+        DownmixPolicy::for_channels(self.channels)
+            .downmix(self)?
+            .resample(crate::TRANSCRIPTION_RATE)
     }
 }
 
@@ -301,5 +307,39 @@ mod tests {
         assert_eq!(out.sample_rate(), crate::TRANSCRIPTION_RATE);
         assert_eq!(out.frames(), 16_000);
         assert!(out.samples().iter().all(|s| (s - 0.25).abs() < 1e-3));
+    }
+
+    #[test]
+    fn transcription_input_folds_four_channels_with_the_quad_weights() {
+        let buffer =
+            AudioBuffer::new(48_000, 4, [1.0, 0.0, 0.0, 0.0].repeat(4_800)).expect("buffer");
+
+        let out = buffer.to_transcription_input().expect("prepared");
+
+        let expected = 1.0 / (2.0 + 2.0 * std::f32::consts::FRAC_1_SQRT_2);
+        assert_eq!(out.channels(), 1);
+        assert_eq!(out.frames(), 1_600);
+        assert!(
+            (out.samples()[0] - expected).abs() < 1e-3,
+            "{} vs {expected}",
+            out.samples()[0]
+        );
+    }
+
+    #[test]
+    fn transcription_input_folds_eight_channels_with_the_surround_weights() {
+        let mut frame = [0.0; 8];
+        frame[2] = 1.0;
+        let buffer = AudioBuffer::new(48_000, 8, frame.repeat(4_800)).expect("buffer");
+
+        let out = buffer.to_transcription_input().expect("prepared");
+
+        let expected = 1.0 / (3.0 + 2.0 * std::f32::consts::FRAC_1_SQRT_2 + 1.0);
+        assert_eq!(out.channels(), 1);
+        assert!(
+            (out.samples()[0] - expected).abs() < 1e-3,
+            "{} vs {expected}",
+            out.samples()[0]
+        );
     }
 }

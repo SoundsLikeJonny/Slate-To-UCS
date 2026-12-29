@@ -50,11 +50,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: taiki-e/install-action@cargo-llvm-cov
       - name: coverage floors
-        run: cargo llvm-cov --workspace --fail-under-lines 85 --lcov --output-path lcov.info
+        run: cargo xtask coverage
       - uses: actions/upload-artifact@v4
         with:
           name: coverage
-          path: lcov.info
+          path: target/coverage/*.json
           retention-days: 7
 
   versions:
@@ -62,12 +62,22 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: manifests agree
         run: cargo xtask verify-versions
       - name: changelog has an Unreleased section
         run: cargo xtask changelog --check
+      - name: a fragment is present for a gated change
+        if: github.event_name == 'pull_request'
+        env:
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          git diff --name-only "origin/${{ github.base_ref }}...HEAD" > changed-files.txt
+          printf '%s' "$LABELS" > labels.json
+          cargo xtask changelog --gate --changed-files changed-files.txt --labels labels.json
 
   docs:
     name: documentation links
@@ -78,6 +88,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: links resolve
         run: cargo xtask docs-check
+      - name: plan structure
+        run: cargo xtask plan-check
 
   shell:
     name: desktop shell compiles
