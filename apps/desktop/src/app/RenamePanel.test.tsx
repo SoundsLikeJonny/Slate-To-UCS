@@ -31,6 +31,7 @@ import {
   WOULD_OVERWRITE,
   type RenameApplyRequest,
   type RenamePlanRequest,
+  type RenamePlanner,
 } from "../lib/rename.ts";
 
 const holder = vi.hoisted(() => ({
@@ -104,6 +105,18 @@ function recording(plan: RenamePlanReply) {
   return vi.fn(async (_request: RenamePlanRequest) => plan);
 }
 
+/**
+ * A planner that answers one actionable entry per request.
+ *
+ * The counts then follow the preview, so a test that excludes a row sees the apply label
+ * change with it.
+ */
+function echoing() {
+  return vi.fn(async (request: RenamePlanRequest) =>
+    reply(request.requests.map((candidate) => entry({ from: candidate.from, to: candidate.to }))),
+  );
+}
+
 /** Install a stub IPC bridge on the global the window would carry. */
 function bridge(invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown>) {
   (globalThis as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = { invoke };
@@ -132,6 +145,20 @@ const SOURCE = "MKH416";
 /** Wait for the plan reply to land, so no state update escapes the test. */
 async function settled(): Promise<void> {
   await screen.findByText(/^\d+ ready, \d+ blocked$/, { selector: "p" });
+}
+
+/**
+ * The panel's live region.
+ *
+ * It carries `aria-live` and `aria-atomic` rather than `role="status"`, because the app
+ * status bar owns that role and a second match would make `getByRole("status")` ambiguous.
+ */
+function liveRegion(): HTMLElement {
+  const region = document.querySelector<HTMLElement>('[aria-live="polite"][aria-atomic="true"]');
+  if (region === null) {
+    throw new Error("the rename panel has no live region");
+  }
+  return region;
 }
 
 describe("RenamePanel", () => {
@@ -428,14 +455,15 @@ describe("RenamePanel", () => {
       />,
     );
 
-    expect(await screen.findByRole("status")).toHaveTextContent("Planning");
+    await waitFor(() => expect(liveRegion()).toHaveTextContent("Planning"));
+    expect(screen.queryByRole("status")).toBeNull();
 
     await act(async () => {
       pending.resolve(reply([entry()]));
       await Promise.resolve();
     });
     await settled();
-    expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    expect(liveRegion()).toBeEmptyDOMElement();
   });
 
   it("does not plan again when the request body is unchanged", async () => {
@@ -577,6 +605,21 @@ describe("RenamePanel", () => {
     expect(screen.getByRole("button", { name: "Apply 1 rename" })).toBeEnabled();
   });
 
+  it("describes the apply control with the counts", async () => {
+    render(
+      <RenamePanel
+        rows={[row()]}
+        storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
+        plan={recording(reply([entry()]))}
+      />,
+    );
+
+    await settled();
+    expect(screen.getByRole("button", { name: "Apply 1 rename" })).toHaveAccessibleDescription(
+      "1 ready, 0 blocked",
+    );
+  });
+
   it("says the preview is a dry run", async () => {
     render(
       <RenamePanel
@@ -716,6 +759,7 @@ describe("RenamePanel apply", () => {
   function renderPanel(options: {
     readonly rows?: readonly ReviewRow[];
     readonly plan?: RenamePlanReply;
+    readonly planCall?: RenamePlanner;
     readonly apply?: ReturnType<typeof applier>;
     readonly undo?: ReturnType<typeof undoer>;
   }) {
@@ -723,7 +767,7 @@ describe("RenamePanel apply", () => {
       <RenamePanel
         rows={options.rows ?? [row()]}
         storage={storageWith({ defaultCreator: CREATOR, defaultSource: SOURCE })}
-        plan={recording(options.plan ?? reply([entry()]))}
+        plan={options.planCall ?? recording(options.plan ?? reply([entry()]))}
         apply={options.apply ?? applier(applied())}
         undo={options.undo ?? undoer(undone())}
         now={clock}
@@ -792,7 +836,7 @@ describe("RenamePanel apply", () => {
     await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
 
     expect(screen.getByRole("button", { name: "Apply 1 rename" })).toBeDisabled();
-    expect(screen.getByRole("status")).toHaveTextContent("Applying");
+    expect(liveRegion()).toHaveTextContent("Applying");
 
     await act(async () => {
       pending.resolve(applied());
@@ -942,6 +986,130 @@ describe("RenamePanel apply", () => {
     await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
     expect(apply.mock.calls[0]?.[0].allow_subfolders).toBe(true);
   });
+
+  it("plans again when try again is pressed after a failed apply", async () => {
+    const user = userEvent.setup();
+    const apply = vi.fn(async (_request: RenameApplyRequest): Promise<RenameApplyReply> => {
+      throw new Error("the disk is full");
+    });
+    renderPanel({ apply });
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "The rename stopped partway: the disk is full",
+    );
+
+    await user.click(screen.getByRole("button", { name: "Try again" }));
+
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+    expect(await screen.findByRole("button", { name: "Apply 1 rename" })).toBeEnabled();
+  });
+
+  it("plans again when plan again is pressed after an apply", async () => {
+    const user = userEvent.setup();
+    renderPanel({});
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+    await screen.findByText("Renamed 1 file.");
+
+    await user.click(screen.getByRole("button", { name: "Plan again" }));
+
+    await waitFor(() => expect(screen.queryByText("Renamed 1 file.")).not.toBeInTheDocument());
+    expect(await screen.findByRole("button", { name: "Apply 1 rename" })).toBeEnabled();
+  });
+
+  it("keeps the blocked list the apply was planned with", async () => {
+    const user = userEvent.setup();
+    const blocked = entry({
+      from: "/slates/take-02.wav",
+      to: "/slates/take-02_NONE_NONE.wav",
+      skip: "collision_with_existing",
+      reason: "/slates/take-02_NONE_NONE.wav already exists",
+    });
+    const plan = vi
+      .fn<(request: RenamePlanRequest) => Promise<RenamePlanReply>>()
+      .mockResolvedValueOnce(reply([entry(), blocked]))
+      .mockResolvedValue(reply([entry()]));
+    renderPanel({
+      rows: [row(), row({ id: "/slates/take-02.wav", fileName: "take-02.wav" })],
+      apply: applier(applied({ blocked: 1 })),
+      planCall: plan,
+    });
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+    expect(await screen.findByText("Blocked in the preview")).toBeVisible();
+
+    const input = screen.getByRole("textbox", { name: "New name for take-01.wav" });
+    await user.clear(input);
+    await waitFor(() => expect(plan).toHaveBeenCalledTimes(2));
+
+    expect(screen.getByText("Blocked in the preview")).toBeVisible();
+    expect(screen.getByText("take-02.wav", { selector: "span.rename__result-name" })).toBeVisible();
+  });
+
+  it("sends the edited name and drops the unticked row", async () => {
+    const user = userEvent.setup();
+    const apply = applier(applied());
+    renderPanel({
+      rows: [row(), row({ id: "/slates/take-02.wav", fileName: "take-02.wav" })],
+      planCall: echoing(),
+      apply,
+    });
+    await settled();
+    const input = screen.getByRole("textbox", { name: "New name for take-01.wav" });
+    await user.clear(input);
+    await user.type(input, "DOORCreak_Short_NONE_NONE.wav");
+    await user.click(screen.getByRole("checkbox", { name: "Include take-02.wav" }));
+    await settled();
+
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    await waitFor(() => expect(apply).toHaveBeenCalledTimes(1));
+    expect(apply.mock.calls[0]?.[0].requests).toEqual([
+      { from: "/slates/take-01.wav", to: "DOORCreak_Short_NONE_NONE.wav" },
+    ]);
+  });
+
+  it("says how many rows were blocked at apply time", async () => {
+    const user = userEvent.setup();
+    const blocked = entry({
+      from: "/slates/take-02.wav",
+      to: "/slates/take-02_NONE_NONE.wav",
+      skip: "too_long",
+      reason: "name is 300 bytes, over the limit",
+    });
+    renderPanel({
+      rows: [row(), row({ id: "/slates/take-02.wav", fileName: "take-02.wav" })],
+      plan: reply([entry(), blocked]),
+      apply: applier(applied({ blocked: 2 })),
+    });
+    await settled();
+
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    expect(
+      await screen.findByText("1 more rows were blocked at apply time."),
+    ).toBeInTheDocument();
+  });
+
+  it("disables undo and announces undoing while the undo is in flight", async () => {
+    const user = userEvent.setup();
+    const pending = deferred<RenameUndoReply>();
+    renderPanel({ undo: vi.fn(() => pending.promise) });
+    await settled();
+    await user.click(screen.getByRole("button", { name: "Apply 1 rename" }));
+
+    await user.click(await screen.findByRole("button", { name: "Undo" }));
+
+    expect(screen.getByRole("button", { name: "Undo" })).toBeDisabled();
+    expect(liveRegion()).toHaveTextContent("Undoing");
+
+    await act(async () => {
+      pending.resolve(undone());
+      await Promise.resolve();
+    });
+    expect(await screen.findByText("Restored 1 name.")).toBeInTheDocument();
+  });
 });
 
 describe("applyRenamesOverIpc", () => {
@@ -984,6 +1152,14 @@ describe("applyRenamesOverIpc", () => {
 
     await expect(applyRenamesOverIpc(request)).rejects.toMatchObject({ kind: "schema" });
   });
+
+  it("names the status when a refused call carries no message", async () => {
+    vi.mocked(ipcFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 42 }), { status: 503 }),
+    );
+
+    await expect(applyRenamesOverIpc(request)).rejects.toThrow("rename_apply returned 503");
+  });
 });
 
 describe("undoRenamesOverIpc", () => {
@@ -1009,6 +1185,16 @@ describe("undoRenamesOverIpc", () => {
 
     await expect(undoRenamesOverIpc("  ")).rejects.toThrow(
       "the rename undo body has no journal",
+    );
+  });
+
+  it("names the status when a refused call carries no message", async () => {
+    vi.mocked(ipcFetch).mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 42 }), { status: 503 }),
+    );
+
+    await expect(undoRenamesOverIpc("/slates/j.json")).rejects.toThrow(
+      "rename_undo returned 503",
     );
   });
 });

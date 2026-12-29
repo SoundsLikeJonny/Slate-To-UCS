@@ -30,6 +30,9 @@ const ALL_KINDS: Record<EngineErrorKind, true> = {
   cancelled: true,
   internal: true,
   not_ready: true,
+  rename: true,
+  export: true,
+  transcribe: true,
 };
 
 /** Install a stub bridge on the global the window would carry. */
@@ -202,6 +205,24 @@ describe("ipcFetch", () => {
 
     expect((error as EngineError).kind).toBe("transport");
     expect((error as EngineError).message).toBe("the engine is still starting");
+  });
+
+  it("keeps the rename kind when a rename fails on a full disk", async () => {
+    bridge(async () => {
+      throw { kind: "rename", message: "/slates: no space left on device" };
+    });
+
+    const error = await ipcFetch("http://ipc.invalid/rename/apply", {
+      method: "POST",
+      body: JSON.stringify({
+        directory: "/slates",
+        requests: [{ from: "/slates/a.wav", to: "b.wav" }],
+        created: "2026-12-28T10:00:00Z",
+      }),
+    }).catch((caught: unknown) => caught);
+
+    expect((error as EngineError).kind).toBe("rename");
+    expect((error as EngineError).message).toBe("/slates: no space left on device");
   });
 
   it("falls back to transport for a kind the client does not know", async () => {

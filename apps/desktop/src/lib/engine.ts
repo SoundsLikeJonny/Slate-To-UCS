@@ -61,7 +61,10 @@ export type EngineErrorKind =
   | "probe_unsupported"
   | "cancelled"
   | "internal"
-  | "not_ready";
+  | "not_ready"
+  | "rename"
+  | "export"
+  | "transcribe";
 
 /** A failed engine call. */
 export class EngineError extends Error {

@@ -138,6 +138,7 @@ const SKIP_LABELS: Readonly<Record<string, string>> = {
   collision_with_existing: "Name already exists",
   collision_within_plan: "Two rows want the same name",
   duplicate_source: "Same file twice",
+  non_utf8_name: "File name is not valid UTF-8",
 };
 
 /**
@@ -166,6 +167,18 @@ export function parentDirectory(path: string): string | null {
   }
   const parent = path.slice(0, cut);
   return parent.endsWith(":") ? `${parent}\\` : parent;
+}
+
+/**
+ * The last segment of a path, which is the name the recordist sees.
+ *
+ * Both separators are read, for the same reason {@link parentDirectory} reads both: the
+ * queue holds paths from whichever platform the app runs on. A path that ends with a
+ * separator has no last segment and yields the empty string.
+ */
+export function baseName(path: string): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  return cut < 0 ? path : path.slice(cut + 1);
 }
 
 /**
@@ -325,12 +338,7 @@ export function applyRequest(
   created: string,
   allowSubfolders = false,
 ): RenameApplyRequest {
-  return {
-    directory,
-    requests: renameRequests(rows),
-    created,
-    allow_subfolders: allowSubfolders,
-  };
+  return { ...planRequest(directory, rows, allowSubfolders), created };
 }
 
 /**
@@ -393,7 +401,7 @@ export const WOULD_OVERWRITE = "A file already has that name, so nothing was ove
 
 /** The sentence shown when a refused undo would have overwritten a file. */
 export const UNDO_BLOCKED =
-  "A file already has the name that would be restored, so nothing was restored.";
+  "A file already has the name that would be restored, so the undo stopped partway.";
 
 /** The sentence shown under a failed apply, because the reply carries no count. */
 export const PARTIAL_FAILURE =
@@ -413,9 +421,10 @@ export interface RenameFailure {
 /**
  * Read a refused apply or undo.
  *
- * The shell reports every tagger error with the kind `rename`, so the kind cannot tell a
- * refused overwrite from a full disk. The tagger's own message is the only discriminator,
- * and `crates/slate-tagger/src/error.rs` pins both spellings in its tests. A failure that
+ * The shell reports every tagger error with the kind `rename`, which reaches the UI
+ * unchanged, so the kind names the layer but cannot tell a refused overwrite from a full
+ * disk. The tagger's own message is the only discriminator, and
+ * `crates/slate-tagger/src/error.rs` pins both spellings in its tests. A failure that
  * matches neither is reported as a stop partway, because `rename_apply` returns no count
  * when it fails and the renames before the failure did happen.
  */
@@ -427,10 +436,10 @@ export function renameFailure(error: unknown, operation: "apply" | "undo"): Rena
       sentence: `${WOULD_OVERWRITE} The rename stopped partway: ${message}`,
     };
   }
-  if (message.startsWith("cannot restore ")) {
+  if (message.includes("cannot restore ")) {
     return {
       kind: "undo_blocked",
-      sentence: `${UNDO_BLOCKED} The undo stopped: ${message}`,
+      sentence: `${UNDO_BLOCKED} ${message}`,
     };
   }
   return {
@@ -474,6 +483,16 @@ export function nameDiff(from: string, to: string): NameDiff {
 }
 
 /**
+ * The entries the plan blocked, in the order it reported them.
+ *
+ * An entry carries a skip only when it will not be applied, so this is the one predicate
+ * that decides what "blocked" means for the summary, the groups and the applied result.
+ */
+export function blockedEntries(entries: readonly RenamePlanEntry[]): RenamePlanEntry[] {
+  return entries.filter((entry) => entry.skip !== null && entry.skip !== undefined);
+}
+
+/**
  * Group the blocked entries by skip identifier, in the order the plan reported them.
  *
  * A group keeps every distinct reason, because one identifier can carry several: an invalid
@@ -482,7 +501,7 @@ export function nameDiff(from: string, to: string): NameDiff {
  */
 export function blockedGroups(entries: readonly RenamePlanEntry[]): BlockedGroup[] {
   const groups = new Map<string, { count: number; reasons: string[] }>();
-  for (const entry of entries) {
+  for (const entry of blockedEntries(entries)) {
     const skip = entry.skip;
     if (skip === null || skip === undefined) {
       continue;
@@ -513,9 +532,7 @@ export function blockedGroups(entries: readonly RenamePlanEntry[]): BlockedGroup
  * cannot disagree with the rows the panel lists.
  */
 export function summarisePlan(reply: RenamePlanReply): RenameSummary {
-  const blocked = reply.entries.filter(
-    (entry) => entry.skip !== null && entry.skip !== undefined,
-  ).length;
+  const blocked = blockedEntries(reply.entries).length;
   return {
     actionable: reply.entries.length - blocked,
     blocked,

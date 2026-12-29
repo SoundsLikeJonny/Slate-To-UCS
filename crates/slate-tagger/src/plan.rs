@@ -60,6 +60,8 @@ pub enum SkipReason {
     CollisionWithinPlan(String),
     /// The same source file appears twice in the plan.
     DuplicateSource,
+    /// The source file name is not valid UTF-8, so the journal could not restore it.
+    NonUtf8Name,
 }
 
 impl SkipReason {
@@ -74,6 +76,7 @@ impl SkipReason {
             Self::CollisionWithExisting(_) => "collision_with_existing",
             Self::CollisionWithinPlan(_) => "collision_within_plan",
             Self::DuplicateSource => "duplicate_source",
+            Self::NonUtf8Name => "non_utf8_name",
         }
     }
 
@@ -92,6 +95,9 @@ impl SkipReason {
                 format!("another file in this plan also becomes {name}")
             }
             Self::DuplicateSource => "the same file appears twice".to_string(),
+            Self::NonUtf8Name => {
+                "the file name is not valid UTF-8, so an undo could not restore it".to_string()
+            }
         }
     }
 }
@@ -164,6 +170,8 @@ pub fn plan_renames(directory: &Path, requests: &[RenameRequest], options: &Plan
         let target = directory.join(&request.to);
         let skip = if !seen_sources.insert(from.clone()) {
             Some(SkipReason::DuplicateSource)
+        } else if from.file_name().and_then(|name| name.to_str()).is_none() {
+            Some(SkipReason::NonUtf8Name)
         } else if let Some(reason) = validate_name(&request.to, options) {
             Some(reason)
         } else if target == from {
@@ -519,6 +527,25 @@ mod tests {
         assert_eq!(plan.entries[0].skip, Some(SkipReason::TooLong(5)));
     }
 
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_source_name_is_refused() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = dir_with(&[]);
+        let from = dir.path().join(std::ffi::OsStr::from_bytes(b"caf\xe9.wav"));
+        std::fs::write(&from, b"x").expect("write");
+
+        let plan = plan_renames(
+            dir.path(),
+            &[RenameRequest::new(from, "b.wav")],
+            &PlanOptions::default(),
+        );
+
+        assert_eq!(plan.entries[0].skip, Some(SkipReason::NonUtf8Name));
+        assert!(!plan.is_actionable());
+    }
+
     #[test]
     fn every_skip_reason_has_a_distinct_kind_and_a_sentence() {
         let reasons = vec![
@@ -529,6 +556,7 @@ mod tests {
             SkipReason::CollisionWithExisting(PathBuf::from("/a")),
             SkipReason::CollisionWithinPlan("a".to_string()),
             SkipReason::DuplicateSource,
+            SkipReason::NonUtf8Name,
         ];
         let kinds: Vec<&str> = reasons.iter().map(SkipReason::kind).collect();
         let mut unique = kinds.clone();

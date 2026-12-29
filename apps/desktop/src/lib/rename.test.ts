@@ -6,6 +6,8 @@ import {
   applyEdits,
   applyRequest,
   appliedSentence,
+  baseName,
+  blockedEntries,
   blockedGroups,
   commonDirectory,
   createdStamp,
@@ -350,6 +352,34 @@ describe("planRequest", () => {
       allow_subfolders: false,
     });
   });
+
+  it("allows subfolders when the recordist opts in", () => {
+    const rows = renameRows([row()], defaults());
+
+    expect(planRequest("/slates", rows, true)).toEqual({
+      directory: "/slates",
+      requests: [{ from: "/slates/take-01.wav", to: rows[0]?.name }],
+      allow_subfolders: true,
+    });
+  });
+});
+
+describe("baseName", () => {
+  it("reads the last segment of a POSIX path", () => {
+    expect(baseName("/slates/take-01.wav")).toBe("take-01.wav");
+  });
+
+  it("reads the last segment of a Windows path", () => {
+    expect(baseName("C:\\slates\\take-01.wav")).toBe("take-01.wav");
+  });
+
+  it("returns a bare file name unchanged", () => {
+    expect(baseName("take-01.wav")).toBe("take-01.wav");
+  });
+
+  it("returns an empty string for a path that ends with a separator", () => {
+    expect(baseName("/slates/")).toBe("");
+  });
 });
 
 describe("parentDirectory", () => {
@@ -461,10 +491,27 @@ describe("skipLabel", () => {
     expect(skipLabel("collision_with_existing")).toBe("Name already exists");
     expect(skipLabel("collision_within_plan")).toBe("Two rows want the same name");
     expect(skipLabel("duplicate_source")).toBe("Same file twice");
+    expect(skipLabel("non_utf8_name")).toBe("File name is not valid UTF-8");
   });
 
   it("keeps an unknown identifier visible", () => {
     expect(skipLabel("some_future_reason")).toBe("some_future_reason");
+  });
+});
+
+describe("blockedEntries", () => {
+  it("keeps the entries that carry a skip", () => {
+    const blocked = entry({ skip: "too_long", reason: "name is 300 bytes" });
+
+    expect(blockedEntries([entry(), blocked])).toEqual([blocked]);
+  });
+
+  it("drops an entry whose skip is absent", () => {
+    expect(blockedEntries([entry({ skip: undefined })])).toEqual([]);
+  });
+
+  it("returns nothing for an empty plan", () => {
+    expect(blockedEntries([])).toEqual([]);
   });
 });
 
@@ -706,6 +753,12 @@ describe("undoneSentence", () => {
     );
   });
 
+  it("uses the singular for one name that was already back", () => {
+    expect(undoneSentence({ restored: 0, already_restored: 1 })).toBe(
+      "Nothing to restore: 1 name was already back.",
+    );
+  });
+
   it("names both counts when some were already back", () => {
     expect(undoneSentence({ restored: 1, already_restored: 2 })).toBe(
       "Restored 1 name; 2 were already back.",
@@ -737,6 +790,19 @@ describe("renameFailure", () => {
 
     expect(failure.kind).toBe("undo_blocked");
     expect(failure.sentence).toContain(UNDO_BLOCKED);
+  });
+
+  it("reads a blocked undo wherever the message carries it", () => {
+    const failure = renameFailure(
+      new Error("rename_undo failed: cannot restore /slates/a.wav: it already exists"),
+      "undo",
+    );
+
+    expect(failure.kind).toBe("undo_blocked");
+    expect(failure.sentence).toBe(
+      `${UNDO_BLOCKED} rename_undo failed: cannot restore /slates/a.wav: it already exists`,
+    );
+    expect(failure.sentence).not.toContain("The undo stopped:");
   });
 
   it("reports an apply failure as a stop partway", () => {

@@ -17,6 +17,8 @@ import {
   applyEdits,
   applyRequest,
   appliedSentence,
+  baseName,
+  blockedEntries,
   commonDirectory,
   createdStamp,
   nameDiff,
@@ -117,7 +119,17 @@ type PlanState =
 type ApplyState =
   | { readonly state: "idle" }
   | { readonly state: "applying" }
-  | { readonly state: "applied"; readonly reply: RenameApplyReply }
+  | {
+      readonly state: "applied";
+      readonly reply: RenameApplyReply;
+      /**
+       * The rows the preview blocked when the apply was pressed.
+       *
+       * They are captured here rather than read from the plan, because the plan is replaced
+       * by the next keystroke and the result must keep naming the rows it was planned with.
+       */
+      readonly blocked: readonly RenamePlanEntry[];
+    }
   | { readonly state: "failed"; readonly failure: RenameFailure };
 
 /** Where the undo has got to. */
@@ -182,12 +194,6 @@ export const DRY_RUN = "Dry run: nothing is renamed.";
 /** The label of the apply control for a count of actionable rows. */
 export function applyLabel(count: number): string {
   return count === 1 ? "Apply 1 rename" : `Apply ${count} renames`;
-}
-
-/** The last segment of a path, which is the name the recordist sees. */
-function baseName(path: string): string {
-  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
-  return cut < 0 ? path : path.slice(cut + 1);
 }
 
 /** How many rows have no prediction, as a sentence. */
@@ -275,7 +281,7 @@ export function RenamePanel({
 }: RenamePanelProps): React.ReactElement {
   const [settings] = useState(() => settingsAccess(storage));
   const [edits, setEdits] = useState<ReadonlyMap<string, RenameEdit>>(() => new Map());
-  const [allowSubfolders, setAllowSubfolders] = useState(false);
+  const [isSubfolderAllowed, setIsSubfolderAllowed] = useState(false);
   const preview = useMemo(
     () => applyEdits(renameRows(rows, settings.filename), edits),
     [rows, settings, edits],
@@ -283,8 +289,8 @@ export function RenamePanel({
   const included = useMemo(() => preview.filter((row) => row.included), [preview]);
   const directory = useMemo(() => commonDirectory(included.map((row) => row.id)), [included]);
   const request = useMemo(
-    () => (directory === null ? null : planRequest(directory, preview, allowSubfolders)),
-    [directory, preview, allowSubfolders],
+    () => (directory === null ? null : planRequest(directory, preview, isSubfolderAllowed)),
+    [directory, preview, isSubfolderAllowed],
   );
   const [planState, setPlanState] = useState<PlanState>({ state: "idle" });
   const [applyState, setApplyState] = useState<ApplyState>({ state: "idle" });
@@ -301,6 +307,7 @@ export function RenamePanel({
   const clock = now ?? systemClock;
   const subfolderId = useId();
   const subfolderHintId = useId();
+  const summaryId = useId();
 
   // `attempt` is a dependency without a read in the body: it is the only way to re-run this
   // effect after a failure, because a failed body clears `lastRequest` but changes no other dep.
@@ -352,7 +359,13 @@ export function RenamePanel({
     if (request === null || applyState.state === "applying") {
       return;
     }
-    const body = applyRequest(request.directory, preview, createdStamp(clock()), allowSubfolders);
+    const body = applyRequest(
+      request.directory,
+      preview,
+      createdStamp(clock()),
+      isSubfolderAllowed,
+    );
+    const blocked = planState.state === "planned" ? blockedEntries(planState.reply.entries) : [];
     const token = applyToken.current + 1;
     applyToken.current = token;
     setApplyState({ state: "applying" });
@@ -360,7 +373,7 @@ export function RenamePanel({
       .then(() => applier(body))
       .then(
         (reply) => {
-          if (applyToken.current === token) setApplyState({ state: "applied", reply });
+          if (applyToken.current === token) setApplyState({ state: "applied", reply, blocked });
         },
         (error: unknown) => {
           if (applyToken.current === token) {
@@ -368,6 +381,20 @@ export function RenamePanel({
           }
         },
       );
+  }
+
+  /**
+   * Drop the applied or failed result and plan the same rows again.
+   *
+   * `lastRequest` is cleared as well as `attempt` bumped, because the plan effect returns
+   * early while the same body is already recorded. Without the clear the retry would change
+   * no state and the panel would stay on the failure with Apply disabled.
+   */
+  function handleReplan(): void {
+    lastRequest.current = null;
+    setApplyState({ state: "idle" });
+    setUndoState({ state: "idle" });
+    setAttempt((current) => current + 1);
   }
 
   /** Undo the journal the apply returned. A second undo is safe and reports nothing to do. */
@@ -421,27 +448,23 @@ export function RenamePanel({
           : null;
   // Apply is offered only for a plan that is ready and has not been acted on. A second
   // apply would re-plan against names that no longer exist, and a retry after a failure
-  // would do the same, so both go through "Try again" and a fresh plan instead.
+  // would do the same, so both go through "Try again" or "Plan again" and a fresh plan.
   const applyDisabled =
     planState.state !== "planned" ||
     summary === null ||
     summary.actionable === 0 ||
     applyState.state !== "idle";
-  const blockedRows = planState.state === "planned"
-    ? planState.reply.entries.filter(
-        (entry) => entry.skip !== null && entry.skip !== undefined,
-      )
-    : [];
   const journal = applyState.state === "applied" ? applyState.reply.journal : "";
 
   return (
     <section className="rename" aria-label="Rename preview" aria-busy={busy}>
       <h2 className="rename__title">Rename {preview.length} rows</h2>
-      {busyText === null ? null : (
-        <p className="rename__status" role="status">
-          {busyText}
-        </p>
-      )}
+      {/* `aria-live` rather than `role="status"`: the app status bar owns that role, and a
+          second match would make `getByRole("status")` ambiguous. `aria-atomic` reads the
+          whole sentence rather than the changed word. */}
+      <p className="rename__status" aria-live="polite" aria-atomic="true">
+        {busyText ?? ""}
+      </p>
       <p className="field__hint">{DRY_RUN}</p>
       {unpredicted === null ? null : <p className="field__hint">{unpredicted}</p>}
       {preview.length === 0 ? (
@@ -462,7 +485,7 @@ export function RenamePanel({
             <>
               {summary === null ? null : (
                 <div className="rename__summary">
-                  <p className="rename__counts">
+                  <p className="rename__counts" id={summaryId}>
                     {`${summary.actionable} ready, ${summary.blocked} blocked`}
                   </p>
                   {summary.groups.length === 0 ? null : (
@@ -500,9 +523,9 @@ export function RenamePanel({
                   <input
                     id={subfolderId}
                     type="checkbox"
-                    checked={allowSubfolders}
+                    checked={isSubfolderAllowed}
                     aria-describedby={subfolderHintId}
-                    onChange={(event) => setAllowSubfolders(event.target.checked)}
+                    onChange={(event) => setIsSubfolderAllowed(event.target.checked)}
                   />
                   <p className="field__hint" id={subfolderHintId}>
                     Off by default. A name with a folder writes into a subfolder of this one.
@@ -512,6 +535,7 @@ export function RenamePanel({
                   type="button"
                   className="button"
                   disabled={applyDisabled}
+                  aria-describedby={summary === null ? undefined : summaryId}
                   onClick={handleApply}
                 >
                   {applyLabel(summary?.actionable ?? included.length)}
@@ -521,11 +545,7 @@ export function RenamePanel({
                 <div className="rename__failure" role="alert">
                   <p className="field__error">{applyState.failure.sentence}</p>
                   <p className="field__hint">{PARTIAL_FAILURE}</p>
-                  <button
-                    type="button"
-                    className="button"
-                    onClick={() => setAttempt((current) => current + 1)}
-                  >
+                  <button type="button" className="button" onClick={handleReplan}>
                     Try again
                   </button>
                 </div>
@@ -533,22 +553,25 @@ export function RenamePanel({
               {applyState.state === "applied" ? (
                 <div className="rename__result" aria-live="polite">
                   <p className="rename__counts">{appliedSentence(applyState.reply)}</p>
-                  {blockedRows.length === 0 ? null : (
-                    <ul className="rename__result-blocked">
-                      {blockedRows.map((entry) => (
-                        <li className="rename__result-row" key={entry.from}>
-                          <span className="rename__result-name">{baseName(entry.from)}</span>
-                          <span className="rename__result-reason">
-                            {entry.reason ?? entry.skip}
-                          </span>
-                        </li>
-                      ))}
-                    </ul>
+                  {applyState.blocked.length === 0 ? null : (
+                    <>
+                      <p className="field__hint">Blocked in the preview</p>
+                      <ul className="rename__result-blocked">
+                        {applyState.blocked.map((entry) => (
+                          <li className="rename__result-row" key={entry.from}>
+                            <span className="rename__result-name">{baseName(entry.from)}</span>
+                            <span className="rename__result-reason">
+                              {entry.reason ?? entry.skip}
+                            </span>
+                          </li>
+                        ))}
+                      </ul>
+                    </>
                   )}
-                  {applyState.reply.blocked > blockedRows.length ? (
+                  {applyState.reply.blocked > applyState.blocked.length ? (
                     <p className="field__hint">
-                      {`${applyState.reply.blocked - blockedRows.length} more rows were blocked`}
-                      {" at apply time."}
+                      {`${applyState.reply.blocked - applyState.blocked.length} more rows were`}
+                      {" blocked at apply time."}
                     </p>
                   ) : null}
                   {journal === "" ? null : (
@@ -561,6 +584,9 @@ export function RenamePanel({
                       Undo
                     </button>
                   )}
+                  <button type="button" className="button" onClick={handleReplan}>
+                    Plan again
+                  </button>
                 </div>
               ) : null}
               {undoState.state === "undone" ? (
