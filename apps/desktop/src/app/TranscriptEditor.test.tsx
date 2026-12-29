@@ -337,6 +337,31 @@ describe("TranscriptEditor", () => {
     expect(editor).toHaveValue("door creak");
   });
 
+  it("does not report a failure that Escape reverted", async () => {
+    const user = userEvent.setup();
+    let rejectWith: (reason: Error) => void = () => undefined;
+    const client: PredictClient = {
+      predict: () =>
+        new Promise<Prediction[]>((_resolve, reject) => {
+          rejectWith = reject;
+        }),
+    };
+    const onRowChange = vi.fn();
+    render(<TranscriptEditor row={row()} predict={client} onRowChange={onRowChange} />);
+
+    const editor = screen.getByRole("textbox", { name: "Transcript" });
+    await user.type(editor, " loud");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await user.keyboard("{Escape}");
+
+    await act(async () => {
+      rejectWith(new Error("transport closed"));
+    });
+
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+    expect(onRowChange).not.toHaveBeenCalled();
+  });
+
   it("saves again after Escape abandons an in-flight save", async () => {
     const user = userEvent.setup();
     const calls: string[][] = [];
@@ -368,9 +393,13 @@ describe("TranscriptEditor", () => {
     await act(async () => {
       releases[0]?.([prediction("OLD")]);
     });
+    // The abandoned reply must not re-enable Save: the second save is still in flight.
+    expect(screen.getByRole("button", { name: "Save transcript" })).toBeDisabled();
+
     await act(async () => {
       releases[1]?.([prediction("NEW")]);
     });
+    expect(screen.getByRole("button", { name: "Save transcript" })).toBeEnabled();
   });
 
   it("clears the error when Escape reverts the draft", async () => {
