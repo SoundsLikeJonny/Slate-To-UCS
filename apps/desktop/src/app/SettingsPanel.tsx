@@ -114,7 +114,7 @@ export interface SettingsPanelProps {
    */
   readonly storage?: SettingsStorage | undefined;
   /**
-   * Called with the settings after each successful save, and with the read result that save
+   * Called with the settings after each save attempt, and with the read result that save
    * produced, so the caller does not read the store a second time.
    */
   readonly onSettingsChange?:
@@ -197,8 +197,8 @@ export function SettingsPanel({
     setErrors((current) =>
       saved.ok ? without(current, "save") : { ...current, save: saved.problem },
     );
-    // One read per save, shared with the caller: a second read here and a third in the shell
-    // would cost two extra round-trips per keystroke and could disagree with each other.
+    // One read per save, shared with the caller: a second read here and another in the shell
+    // would cost one extra round-trip per keystroke and could disagree with each other.
     const reread = loadSettings(store);
     setLoaded(reread);
     onSettingsChange?.(next, reread);
