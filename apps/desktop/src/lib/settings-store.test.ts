@@ -3,6 +3,8 @@ import { describe, expect, it } from "vitest";
 import { DEFAULT_FILENAME_TEMPLATE } from "./filename.ts";
 import { DEFAULT_SETTINGS, type Settings } from "./settings.ts";
 import {
+  READ_FAILURE_NOTICE,
+  READ_FAILURE_PROBLEM,
   SETTINGS_STORAGE_KEY,
   browserStorage,
   filenameDefaults,
@@ -186,6 +188,12 @@ describe("loadSettings", () => {
       problems: ["settings could not be read from storage"],
       readFailed: true,
     });
+  });
+});
+
+describe("READ_FAILURE_PROBLEM", () => {
+  it("is the notice sentence in lower case, so the sentence exists once", () => {
+    expect(READ_FAILURE_PROBLEM).toBe(READ_FAILURE_NOTICE.toLowerCase());
   });
 });
 

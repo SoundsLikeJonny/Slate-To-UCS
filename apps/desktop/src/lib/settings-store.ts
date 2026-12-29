@@ -17,16 +17,16 @@ import {
 /** The key settings are stored under. The version suffix lets a future shape start clean. */
 export const SETTINGS_STORAGE_KEY = "slate.settings.v1";
 
-/** The problem recorded when the storage refuses a read. */
-export const READ_FAILURE_PROBLEM = "settings could not be read from storage";
+/** The sentence shown when the storage refused the read. */
+export const READ_FAILURE_NOTICE = "Settings could not be read from storage";
 
 /**
- * The sentence shown when the storage refused the read.
+ * The problem recorded when the storage refuses a read.
  *
- * It is one constant because the status bar and the settings panel both show it, and two
- * copies of the same sentence drift apart.
+ * It is the notice sentence in lower case, so the sentence exists once: two copies of the
+ * same words drift apart.
  */
-export const READ_FAILURE_NOTICE = "Settings could not be read from storage";
+export const READ_FAILURE_PROBLEM = READ_FAILURE_NOTICE.toLowerCase();
 
 /** The two calls this module needs from a storage. */
 export interface SettingsStorage {

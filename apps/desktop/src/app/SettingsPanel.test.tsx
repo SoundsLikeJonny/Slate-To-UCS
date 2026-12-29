@@ -178,6 +178,7 @@ describe("SettingsPanel", () => {
     expect(stored(storage)["defaultCreator"]).toBe("JE");
     expect(onChange).toHaveBeenLastCalledWith(
       expect.objectContaining({ defaultCreator: "JE" }),
+      expect.objectContaining({ readFailed: false, problems: [] }),
     );
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
   });

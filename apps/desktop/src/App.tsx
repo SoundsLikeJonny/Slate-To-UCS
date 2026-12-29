@@ -510,9 +510,9 @@ export function App({
           ) : (
             <SettingsPanel
               storage={store}
-              onSettingsChange={(next) => {
+              onSettingsChange={(next, reread) => {
                 settingsRef.current = next;
-                setSettingsState(loadSettings(store));
+                setSettingsState(reread);
               }}
             />
           )}

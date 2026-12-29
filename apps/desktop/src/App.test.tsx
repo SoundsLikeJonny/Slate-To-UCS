@@ -507,6 +507,7 @@ describe("App", () => {
     expect(within(panel).getByRole("alert")).toHaveTextContent(
       "Some stored settings could not be used",
     );
+    expect(screen.getByRole("status")).toHaveTextContent("could not be used");
 
     const input = screen.getByLabelText("Confidence threshold");
     await user.clear(input);
@@ -514,6 +515,30 @@ describe("App", () => {
 
     expect(within(panel).queryByRole("alert")).not.toBeInTheDocument();
     expect(screen.getByRole("status")).not.toHaveTextContent("could not be used");
+  });
+
+  it("reads the store once per settings save", async () => {
+    const user = userEvent.setup();
+    const inner = memoryStorage();
+    let reads = 0;
+    const storage = {
+      getItem: (key: string) => {
+        reads += 1;
+        return inner.getItem(key);
+      },
+      setItem: (key: string, value: string) => {
+        inner.setItem(key, value);
+      },
+    };
+    render(<App settingsStorage={storage} />);
+    act(() => {
+      navigate("settings");
+    });
+    reads = 0;
+
+    await user.type(screen.getByLabelText("Creator ID"), "J");
+
+    expect(reads).toBe(1);
   });
 
   it("names a refused settings read in the status bar", () => {

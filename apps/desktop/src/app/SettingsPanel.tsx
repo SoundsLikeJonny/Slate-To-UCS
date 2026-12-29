@@ -109,12 +109,17 @@ const TEXT_FIELDS: readonly TextField[] = [
 /** Props for {@link SettingsPanel}. */
 export interface SettingsPanelProps {
   /**
-   * Where settings are read and written. Defaults to the webview's storage. It is read once,
-   * when the panel mounts, so a later change to this prop is ignored.
+   * Where settings are read and written. Defaults to the webview's storage. It is read when
+   * the panel mounts and again after each save, so a later change to this prop is ignored.
    */
   readonly storage?: SettingsStorage | undefined;
-  /** Called with the settings after each successful save. */
-  readonly onSettingsChange?: ((settings: Settings) => void) | undefined;
+  /**
+   * Called with the settings after each successful save, and with the read result that save
+   * produced, so the caller does not read the store a second time.
+   */
+  readonly onSettingsChange?:
+    | ((settings: Settings, loaded: LoadedSettings) => void)
+    | undefined;
 }
 
 /** The draft text for every text control. */
@@ -192,8 +197,11 @@ export function SettingsPanel({
     setErrors((current) =>
       saved.ok ? without(current, "save") : { ...current, save: saved.problem },
     );
-    setLoaded(loadSettings(store));
-    onSettingsChange?.(next);
+    // One read per save, shared with the caller: a second read here and a third in the shell
+    // would cost two extra round-trips per keystroke and could disagree with each other.
+    const reread = loadSettings(store);
+    setLoaded(reread);
+    onSettingsChange?.(next, reread);
   }
 
   /** Validate one text control, saving it only when it is valid. */
